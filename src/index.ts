@@ -34,7 +34,7 @@ function scheduleUpdateCheck(): void {
  * 错误约定（与 parseCli / prompt / createProject 对齐）：
  * - `No command provided`：用户没带任何参数，上面已经 outputHelp，不算失败，exit 0。
  * - `Invalid command`：commander 已把说明打到 stderr，这里也不重复打红字，exit 由 parseCli 里设的 exitCode 决定。
- * - `User cancelled`：Inquirer 被 Ctrl+C 中断，安静退出。
+ * - `User cancelled`：交互（@clack/prompts）被 Ctrl+C 中断，安静退出。
  * 其它 Error：视为真正的失败，打印红字后 `process.exit(1)`。
  */
 export async function init(): Promise<void> {

@@ -4,11 +4,15 @@
  * 依赖关系简图：commander 只负责传 projectName + InitOptions；本文件负责
  * 校验名 → 处理目标目录冲突 → 解析模板源（内置 / 远程 / 本地）→ 拉取或复制
  * → 改 package.json → 替换 {{占位符}} → 可选 git init → 打印下一步命令。
+ *
+ * 覆盖安全：目标目录已存在时，**不再先删旧目录**。模板先被拉取/复制到目标同级的
+ * 临时目录，等拉取、package.json 改写、占位符渲染都成功后才原子替换目标目录；
+ * 用户取消或任一步失败只会清掉临时目录，旧目录保持完整。
  */
 import { execSync } from "node:child_process";
-import { existsSync, rmSync, statSync } from "node:fs";
-import { cp, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { cp, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import chalk from "chalk";
 import symbol from "log-symbols";
@@ -23,14 +27,14 @@ import { detectPackageManager, formatDevCommand, formatInstallCommand } from "./
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import { renderTemplatePlaceholders } from "./utils/render.js";
 import { SKIP_DIR_NAMES } from "./utils/skip-names.js";
-import { resolveTemplateSpec } from "./utils/template-resolve.js";
+import { resolveTemplateSpec, type ResolvedTemplate } from "./utils/template-resolve.js";
 
 /**
  * 在 process.cwd() 下创建 `projectName` 目录并写入模板内容。
  *
- * 覆盖策略（与常见脚手架一致）：
+ * 覆盖策略（安全原子替换）：
  * - 目标已存在且 **未** 带 `--force`：问用户；选 No 则 return（退出码 0，不算错误）。
- * - 带 `--force`：**不问**，直接删整个目标目录再生成（适合 CI / 脚本）。
+ * - 带 `--force`：**不问**，但同样先拉取到临时目录，成功后才替换（适合 CI / 脚本）。
  * - 目标存在但不是目录（同名文件）：无法处理，抛错。
  *
  * 模板来源：优先用 `options.template`（命令行 `-t`）；没传才弹 templatePrompt。
@@ -42,7 +46,8 @@ export async function createProject(projectName: string, options: InitOptions): 
     throw new Error("Invalid project name");
   }
 
-  if (existsSync(targetDir)) {
+  const targetExists = existsSync(targetDir);
+  if (targetExists) {
     const stats = statSync(targetDir);
     if (!stats.isDirectory()) {
       throw new Error(`Target path ${targetDir} exists but is not a directory`);
@@ -55,20 +60,13 @@ export async function createProject(projectName: string, options: InitOptions): 
         return;
       }
     }
-
-    try {
-      rmSync(targetDir, { recursive: true, force: true });
-    } catch (error) {
-      console.error(chalk.red(`Failed to remove directory: ${String(error)}`));
-      throw error;
-    }
   }
 
   let templateInput: string;
   try {
     templateInput = options.template?.trim() ?? (await templatePrompt(DEFAULT_TEMPLATES));
   } catch (error) {
-    if (error instanceof Error && error.message === "User cancelled") {
+    if (isUserCancelled(error)) {
       console.log(chalk.yellow("\nOperation cancelled."));
       return;
     }
@@ -77,36 +75,102 @@ export async function createProject(projectName: string, options: InitOptions): 
 
   const resolved = resolveTemplateSpec(templateInput, process.cwd(), DEFAULT_TEMPLATES);
 
-  if (resolved.kind === "local") {
-    await loadingFn(() => copyLocalTemplate(resolved.absolutePath, targetDir), "Copying local template...");
-  } else {
-    /**
-     * giget 按需加载：本地模板路径不必拉进 giget。
-     * `dir` 指定解压目标；`force: true` 表示允许覆盖已存在文件。
-     * 我们在上面已对「整目录冲突」做了 rm 或用户确认，这里传 force 主要是防止
-     * giget 在部分边缘场景下因「目录非空」而拒绝写入。
-     */
-    const { downloadTemplate } = await import("giget");
-    await loadingFn(
-      () =>
-        downloadTemplate(resolved.source, {
-          dir: targetDir,
-          force: true,
-        }),
-      "Downloading template. Please wait...",
-    );
+  /**
+   * 临时目录放在目标同级目录下：与目标同一个文件系统，替换时 rename 才能原子完成
+   * （放 os.tmpdir() 在跨盘场景会 EXDEV）。名字以点开头，失败时 finally 清理。
+   */
+  const stagingDir = await mkdtemp(join(dirname(targetDir), `.${basename(targetDir)}.staging-`));
+  let committed = false;
+
+  try {
+    await fetchIntoStaging(resolved, stagingDir);
+    rewritePackageJsonName(stagingDir, projectName);
+
+    await renderTemplatePlaceholders(stagingDir, buildRenderVars(projectName));
+
+    await replaceTarget(stagingDir, targetDir, targetExists);
+    committed = true;
+  } finally {
+    if (!committed) {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => {
+        /* 清理临时目录失败不影响错误本身 */
+      });
+    }
   }
-
-  rewritePackageJsonName(targetDir, projectName);
-
-  await renderTemplatePlaceholders(targetDir, {
-    projectName,
-    author: process.env.npm_init_author_name ?? process.env.USER ?? process.env.USERNAME ?? "unknown",
-    year: String(new Date().getFullYear()),
-  });
 
   tryGitInit(targetDir);
   printSuccessHints(projectName);
+}
+
+/** 拉取或复制模板到临时目录；失败直接把原始错误抛给上层。 */
+async function fetchIntoStaging(resolved: ResolvedTemplate, stagingDir: string): Promise<void> {
+  if (resolved.kind === "local") {
+    await loadingFn(() => copyLocalTemplate(resolved.absolutePath, stagingDir), "Copying local template...");
+    return;
+  }
+
+  /**
+   * giget 按需加载：本地模板路径不必拉进 giget。
+   * `dir` 指定解压目标；`force: true` 表示允许覆盖已存在文件。
+   */
+  const { downloadTemplate } = await import("giget");
+  await loadingFn(
+    () =>
+      downloadTemplate(resolved.source, {
+        dir: stagingDir,
+        force: true,
+      }),
+    "Downloading template. Please wait...",
+  );
+}
+
+/**
+ * 用临时目录替换目标目录。
+ *
+ * - 目标不存在：直接 rename 进来。
+ * - 目标存在：先把旧目录挪到同级备份名，再 rename 新目录进来；替换失败时尽量把
+ *   备份挪回原位，保证旧数据不丢（Windows 下 rename 不能覆盖已存在目录，故必须
+ *   分两步）。成功后删除备份。
+ */
+async function replaceTarget(stagingDir: string, targetDir: string, targetExists: boolean): Promise<void> {
+  if (!targetExists) {
+    await rename(stagingDir, targetDir);
+    return;
+  }
+
+  const backupDir = await mkdtemp(join(dirname(targetDir), `.${basename(targetDir)}.backup-`));
+  await rm(backupDir, { recursive: true, force: true });
+  await rename(targetDir, backupDir);
+
+  try {
+    await rename(stagingDir, targetDir);
+  } catch (error) {
+    await rename(backupDir, targetDir).catch(() => {
+      /* 还原失败时保留备份目录，宁可多留一份也不删数据 */
+    });
+    throw error;
+  }
+
+  await rm(backupDir, { recursive: true, force: true }).catch(() => {
+    /* 替换已完成，备份清理失败只留下可手动删除的目录 */
+  });
+}
+
+function buildRenderVars(projectName: string): {
+  projectName: string;
+  author: string;
+  year: string;
+} {
+  return {
+    projectName,
+    author: process.env.npm_init_author_name ?? process.env.USER ?? process.env.USERNAME ?? "unknown",
+    year: String(new Date().getFullYear()),
+  };
+}
+
+/** 只把「用户在交互里按了取消」和真正的失败区分开。 */
+function isUserCancelled(error: unknown): boolean {
+  return error instanceof Error && error.message === "User cancelled";
 }
 
 /**
