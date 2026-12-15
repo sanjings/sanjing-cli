@@ -41,20 +41,38 @@ function stagingLeftovers(root: string): string[] {
   return readdirSync(root).filter((name) => name.includes(".staging-") || name.includes(".backup-"));
 }
 
+/** 单测里改过 process.env，收尾时恢复原样（undefined 表示原本就没有）。 */
+function restoreEnv(key: string, value: string | undefined): void {
+  if (value === undefined) {
+    delete process.env[key];
+  } else {
+    process.env[key] = value;
+  }
+}
+
 describe("createProject overwrite safety", () => {
   let root: string | undefined;
   let originalCwd: string;
+  let originalConfigDir: string | undefined;
+  let originalRegistry: string | undefined;
 
   beforeEach(() => {
     originalCwd = process.cwd();
+    originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
+    originalRegistry = process.env.SANJING_CLI_REGISTRY;
     root = mkdtempSync(join(tmpdir(), "s-cli-create-"));
     process.chdir(root);
+    /** 把配置目录也指向临时目录：不读真实 ~/.sanjing-cli，也不会尝试远端清单。 */
+    process.env.SANJING_CLI_CONFIG_DIR = join(root, "config");
+    delete process.env.SANJING_CLI_REGISTRY;
     overwritePromptMock.mockReset();
     templatePromptMock.mockReset();
   });
 
   afterEach(() => {
     process.chdir(originalCwd);
+    restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
+    restoreEnv("SANJING_CLI_REGISTRY", originalRegistry);
     if (root) {
       rmSync(root, { recursive: true, force: true });
       root = undefined;

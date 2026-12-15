@@ -25,6 +25,48 @@ describe("parseCli", () => {
     });
   });
 
+  it("parses template list", async () => {
+    process.argv = ["node", "s-cli", "template", "list"];
+    await expect(parseCli()).resolves.toEqual({ type: "template-list" });
+  });
+
+  it("parses template add with description and comma-separated tags", async () => {
+    process.argv = [
+      "node",
+      "s-cli",
+      "template",
+      "add",
+      "team-tpl",
+      "github:acme/team-tpl#v2",
+      "--description",
+      "Team template",
+      "--tags",
+      "vue, admin",
+    ];
+    await expect(parseCli()).resolves.toEqual({
+      type: "template-add",
+      name: "team-tpl",
+      source: "github:acme/team-tpl#v2",
+      options: { description: "Team template", tags: ["vue", "admin"] },
+    });
+  });
+
+  it("parses template remove", async () => {
+    process.argv = ["node", "s-cli", "template", "remove", "team-tpl"];
+    await expect(parseCli()).resolves.toEqual({ type: "template-remove", name: "team-tpl" });
+  });
+
+  it("parses registry subcommands", async () => {
+    process.argv = ["node", "s-cli", "template", "registry", "set", "https://example.com/templates.json"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "registry-set",
+      url: "https://example.com/templates.json",
+    });
+
+    process.argv = ["node", "s-cli", "template", "registry", "sync"];
+    await expect(parseCli()).resolves.toEqual({ type: "registry-sync" });
+  });
+
   it("throws when no command provided", async () => {
     process.argv = ["node", "s-cli"];
     await expect(parseCli()).rejects.toThrow("No command provided");

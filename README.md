@@ -33,7 +33,7 @@ npm i -g sanjing-cli
 # 版本
 s-cli -v
 
-# 列出内置模板
+# 列出全部可用模板（内置 + 远端清单 + 本地自定义）
 s-cli list
 
 # 交互式创建（会询问模板）
@@ -54,9 +54,49 @@ s-cli init my-app -t ./my-local-template
 
 - **`<project-name>`**：生成目录名，同时会校验 **npm 包名**规则，并写入 `package.json` 的 `name`。
 - **`-f, --force`**：目标目录已存在时不再询问，直接覆盖。
-- **`-t, --template <spec>`**：模板来源。可以是内置名称/`value`、形如 `owner/repo` 的 GitHub 简写、`gitlab:` 等显式前缀，或以 `./`、绝对路径给出的本地文件夹。
+- **`-t, --template <spec>`**：模板来源。可以是模板名（内置、远端清单或本地自定义）、形如 `owner/repo` 的 GitHub 简写、`gitlab:` 等显式前缀，或以 `./`、绝对路径给出的本地文件夹。
 
 创建完成后会尝试在目录内执行 `git init`（未安装 git 则静默跳过）。终端里给出的 `pnpm install` / `yarn` / `npm install` 提示会尽量贴合你当前使用的包管理器。
+
+## 模板管理
+
+内置模板之外，可以维护本机自定义模板与远端模板清单。配置保存在跨平台用户配置目录（Windows 为 `%APPDATA%/sanjing-cli`，macOS / Linux 为 `~/.sanjing-cli`），可用 `SANJING_CLI_CONFIG_DIR` 指定其它目录。
+
+```bash
+# 查看全部可用模板（内置 + 远端清单 + 本地自定义，并标注来源与 tags）
+s-cli template list      # 与 s-cli list 等价
+
+# 本地自定义模板；与内置同名时会覆盖内置
+s-cli template add my-tpl github:acme/my-tpl#main --description "团队模板" --tags vue,admin
+s-cli template remove my-tpl
+
+# 远端模板清单
+s-cli template registry set https://example.com/templates.json
+s-cli template registry show
+s-cli template registry sync
+s-cli template registry reset
+```
+
+远端清单 JSON 结构如下；`sync` 成功后会写入本机缓存，供离线时回退：
+
+```json
+{
+  "templates": [
+    {
+      "name": "acme-vue",
+      "source": "github:acme/acme-vue#v2",
+      "description": "Acme Vue template",
+      "tags": ["vue", "acme"],
+      "protocol": "github"
+    }
+  ]
+}
+```
+
+- `source` 的写法和 `-t` 一致：`github:owner/repo[#ref]`、`gitlab:` 等 provider 前缀，或本地目录路径。
+- 同名模板优先级：本地自定义 > 远端清单 > 内置。
+- 环境变量 `SANJING_CLI_REGISTRY` 可直接指定清单地址，优先于配置文件。
+- 清单拉取失败、超时或格式不合法时会给出提示，并回退到本机缓存与内置模板，不影响 `list` / `init`。
 
 ## 本地开发本仓库
 

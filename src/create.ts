@@ -21,7 +21,8 @@ import validateNpmPackageName from "validate-npm-package-name";
 import type { InitOptions } from "./commander.js";
 import { CLI_BIN_NAME } from "./config.js";
 import { overwritePrompt, templatePrompt } from "./prompt.js";
-import { DEFAULT_TEMPLATES } from "./templates.js";
+import type { CatalogTemplate } from "./utils/catalog.js";
+import { loadCatalog, printWarnings } from "./utils/catalog.js";
 import { loadingFn } from "./utils/loading.js";
 import { detectPackageManager, formatDevCommand, formatInstallCommand } from "./utils/pm.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
@@ -62,9 +63,19 @@ export async function createProject(projectName: string, options: InitOptions): 
     }
   }
 
+  let catalog: CatalogTemplate[];
   let templateInput: string;
   try {
-    templateInput = options.template?.trim() ?? (await templatePrompt(DEFAULT_TEMPLATES));
+    /**
+     * 显式传 `-t` 时不联网刷新清单：模板名一般来自内置/本地/上次缓存，
+     * 多等一次网络只会拖慢 `init`。要看远端清单可以先 `s-cli template list`。
+     * 交互式选择则刷新一次，让远端清单里的模板出现在列表里。
+     */
+    const loaded = await loadCatalog({ refreshRegistry: !options.template });
+    catalog = loaded.templates;
+    printWarnings(loaded.warnings);
+
+    templateInput = options.template?.trim() ?? (await templatePrompt(catalog));
   } catch (error) {
     if (isUserCancelled(error)) {
       console.log(chalk.yellow("\nOperation cancelled."));
@@ -73,7 +84,7 @@ export async function createProject(projectName: string, options: InitOptions): 
     throw error;
   }
 
-  const resolved = resolveTemplateSpec(templateInput, process.cwd(), DEFAULT_TEMPLATES);
+  const resolved = resolveTemplateSpec(templateInput, process.cwd(), catalog);
 
   /**
    * 临时目录放在目标同级目录下：与目标同一个文件系统，替换时 rename 才能原子完成

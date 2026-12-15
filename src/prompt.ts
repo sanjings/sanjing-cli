@@ -4,11 +4,11 @@
  * 统一使用 @clack/prompts（原来是 inquirer@8）：
  * - Ctrl+C / ESC 时 clack 返回 CANCEL_SYMBOL，这里统一转成 `User cancelled`，
  *   由入口安静退出（退出码 0，不向用户暴露底层栈）。
- * - select 的 value 是模板仓库 slug（DEFAULT_TEMPLATES[].value），不是展示用的 name。
+ * - select 的 value 是模板名，catalog 负责按名字找回 source。
  */
 import { confirm, isCancel, select } from "@clack/prompts";
 
-import type { BuiltinTemplate } from "./templates.js";
+import type { CatalogTemplate } from "./utils/catalog.js";
 
 /**
  * 目标目录已存在且用户 **没有** 传 `-f` 时弹出。
@@ -27,14 +27,15 @@ export async function overwritePrompt(): Promise<boolean> {
 }
 
 /**
- * 列出内置模板让用户选一条，返回模板 slug。
+ * 列出当前可用模板（内置 + 远端清单 + 本地自定义），返回模板名。
+ * 标签里带来源，避免同名模板覆盖后用户看不出实际用的是哪一个。
  */
-export async function templatePrompt(templates: BuiltinTemplate[]): Promise<string> {
+export async function templatePrompt(templates: CatalogTemplate[]): Promise<string> {
   const answer = await select({
     message: "Choose a template:",
     options: templates.map((template) => ({
-      value: template.value,
-      label: template.name,
+      value: template.name,
+      label: `${template.name} (${formatOrigin(template.origin)})`,
       hint: template.description,
     })),
   });
@@ -43,4 +44,8 @@ export async function templatePrompt(templates: BuiltinTemplate[]): Promise<stri
     throw new Error("User cancelled");
   }
   return answer;
+}
+
+function formatOrigin(origin: CatalogTemplate["origin"]): string {
+  return origin === "builtin" ? "built-in" : origin;
 }

@@ -1,7 +1,7 @@
 /**
  * CLI 进程入口（对应 package.json 里 bin 指向的 ../dist/index.js）。
  *
- * 启动顺序：parseCli 解析子命令 → list 只打印模板表；init 则动态加载 createProject。
+ * 启动顺序：parseCli 解析子命令 → list / template 等只访问配置或打印清单；init 则动态加载 createProject。
  * update-notifier 延后到 setImmediate，避免拖慢 list / -v 等轻量路径。
  * 全局注册的两个 process.on 是兜底：防止某个路径忘记 await 导致进程静默退出或悬挂 Promise。
  */
@@ -9,7 +9,6 @@ import chalk from "chalk";
 import symbol from "log-symbols";
 
 import { parseCli } from "./commander.js";
-import { printBuiltinTemplates } from "./list.js";
 
 /**
  * 全局安装时提示升级；isGlobal 避免在本地开发仓库里误提示。
@@ -42,8 +41,9 @@ export async function init(): Promise<void> {
     const action = await parseCli();
     scheduleUpdateCheck();
 
-    if (action.type === "list") {
-      printBuiltinTemplates();
+    if (action.type !== "init") {
+      const { runTemplateAction } = await import("./template-commands.js");
+      await runTemplateAction(action);
       return;
     }
 

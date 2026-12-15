@@ -1,8 +1,11 @@
 /**
  * Commander 配置：定义子命令、全局选项，以及把 argv 解析成程序内部用的 CliAction。
  *
- * 这里刻意不用「单一命令 + 大量 optional」，而是 `list` / `init` 两个子命令，
+ * 这里刻意不用「单一命令 + 大量 optional」，而是按子命令拆分，
  * 这样 help 文案更清晰，也方便以后加 `doctor`、`upgrade` 之类子命令。
+ *
+ * `template` 是一组子命令（list / add / remove / registry ...），
+ * 解析结果统一收敛到 CliAction，真正的 IO 在 template-commands.ts 里做。
  */
 import chalk from "chalk";
 import { Command } from "commander";
@@ -15,12 +18,28 @@ export interface InitOptions {
   template?: string;
 }
 
+/** `template add` 的可选项 */
+export interface TemplateAddOptions {
+  description?: string;
+  tags?: string[];
+}
+
 /**
- * 解析结果：只有两种意图。
- * - list：只读展示，不碰文件系统。
+ * 解析结果：只表达用户意图，不做任何文件系统或网络操作。
+ * - list / template-list：只读展示模板清单。
  * - init：要在 cwd 下建目录、下载模板。
+ * - template-* / registry-*：维护本机配置与远端清单缓存。
  */
-export type CliAction = { type: "list" } | { type: "init"; projectName: string; options: InitOptions };
+export type CliAction =
+  | { type: "list" }
+  | { type: "init"; projectName: string; options: InitOptions }
+  | { type: "template-list" }
+  | { type: "template-add"; name: string; source: string; options: TemplateAddOptions }
+  | { type: "template-remove"; name: string }
+  | { type: "registry-set"; url: string }
+  | { type: "registry-show" }
+  | { type: "registry-reset" }
+  | { type: "registry-sync" };
 
 /**
  * 把 process.argv 转成 CliAction。
@@ -52,7 +71,7 @@ export async function parseCli(): Promise<CliAction> {
 
   program
     .command("list")
-    .description("list built-in templates")
+    .description("list all available templates")
     .action(() => {
       action = { type: "list" };
     });
@@ -61,7 +80,7 @@ export async function parseCli(): Promise<CliAction> {
     .command("init <project-name>")
     .description("create a new project")
     .option("-f, --force", "overwrite target directory if it exists")
-    .option("-t, --template <spec>", "built-in id, owner/repo[#ref], provider:src, or local path")
+    .option("-t, --template <spec>", "template name, owner/repo[#ref], provider:src, or local path")
     .action((projectName: string, opts: InitOptions) => {
       if (!projectName?.trim()) {
         console.error(chalk.red("Error: project name is required"));
@@ -76,6 +95,88 @@ export async function parseCli(): Promise<CliAction> {
           template: opts.template,
         },
       };
+    });
+
+  const templateCommand = program
+    .command("template")
+    .description("manage templates and the remote template registry")
+    .action(() => {
+      templateCommand.outputHelp();
+    });
+
+  templateCommand
+    .command("list")
+    .description("list templates with their source (local / registry / built-in)")
+    .action(() => {
+      action = { type: "template-list" };
+    });
+
+  templateCommand
+    .command("add <name> <source>")
+    .description("add or update a local template")
+    .option("-d, --description <text>", "template description")
+    .option("-T, --tags <tags>", "comma-separated tags, e.g. vue,admin")
+    .action((name: string, source: string, opts: { description?: string; tags?: string }) => {
+      const trimmedName = name?.trim();
+      const trimmedSource = source?.trim();
+      if (!trimmedName || !trimmedSource) {
+        console.error(chalk.red("Error: template name and source are required"));
+        process.exitCode = 1;
+        return;
+      }
+      action = {
+        type: "template-add",
+        name: trimmedName,
+        source: trimmedSource,
+        options: { description: opts.description?.trim(), tags: parseTags(opts.tags) },
+      };
+    });
+
+  templateCommand
+    .command("remove <name>")
+    .description("remove a local template")
+    .action((name: string) => {
+      if (!name?.trim()) {
+        console.error(chalk.red("Error: template name is required"));
+        process.exitCode = 1;
+        return;
+      }
+      action = { type: "template-remove", name: name.trim() };
+    });
+
+  const registryCommand = templateCommand
+    .command("registry")
+    .description("manage the remote template registry JSON")
+    .action(() => {
+      registryCommand.outputHelp();
+    });
+
+  registryCommand
+    .command("set <url>")
+    .description("set the remote registry URL")
+    .action((url: string) => {
+      action = { type: "registry-set", url: url.trim() };
+    });
+
+  registryCommand
+    .command("show")
+    .description("show the registry URL and cache status")
+    .action(() => {
+      action = { type: "registry-show" };
+    });
+
+  registryCommand
+    .command("reset")
+    .description("clear the registry URL and cached templates")
+    .action(() => {
+      action = { type: "registry-reset" };
+    });
+
+  registryCommand
+    .command("sync")
+    .description("download the registry JSON and refresh the local cache")
+    .action(() => {
+      action = { type: "registry-sync" };
     });
 
   const argv = process.argv.slice(2);
@@ -95,4 +196,14 @@ export async function parseCli(): Promise<CliAction> {
   }
 
   return action;
+}
+
+/** `--tags a,b` → `["a", "b"]`；空串或全空项视为没传。 */
+function parseTags(raw?: string): string[] | undefined {
+  if (!raw) return undefined;
+  const tags = raw
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  return tags.length ? tags : undefined;
 }
