@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 vi.mock("../src/prompt.js", () => ({
   overwritePrompt: vi.fn(),
   templatePrompt: vi.fn(),
+  projectNamePrompt: vi.fn(),
 }));
 
 /** 测试里不需要转圈动画：直接执行被包裹的任务。 */
@@ -23,10 +25,11 @@ vi.mock("../src/utils/loading.js", () => ({
 }));
 
 const { createProject } = await import("../src/create.js");
-const { overwritePrompt, templatePrompt } = await import("../src/prompt.js");
+const { overwritePrompt, templatePrompt, projectNamePrompt } = await import("../src/prompt.js");
 
 const overwritePromptMock = overwritePrompt as Mock;
 const templatePromptMock = templatePrompt as Mock;
+const projectNamePromptMock = projectNamePrompt as Mock;
 
 /** 生成一个可用于覆盖测试的本地模板目录。 */
 function createLocalTemplate(root: string): string {
@@ -67,6 +70,7 @@ describe("createProject overwrite safety", () => {
     delete process.env.SANJING_CLI_REGISTRY;
     overwritePromptMock.mockReset();
     templatePromptMock.mockReset();
+    projectNamePromptMock.mockReset();
   });
 
   afterEach(() => {
@@ -137,6 +141,55 @@ describe("createProject overwrite safety", () => {
     expect(readFileSync(join(target, "src", "main.ts"), "utf8")).toBe("export {};\n");
     const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { name: string };
     expect(pkg.name).toBe("my-app");
+    expect(stagingLeftovers(root!)).toEqual([]);
+  });
+
+  it("asks for a project name when it is omitted", async () => {
+    const tpl = createLocalTemplate(root!);
+    projectNamePromptMock.mockResolvedValue("prompted-app");
+
+    await createProject(undefined, { force: true, template: tpl });
+
+    expect(projectNamePromptMock).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(root!, "prompted-app", "src", "main.ts"))).toBe(true);
+  });
+
+  it("exits quietly when the project name prompt is cancelled", async () => {
+    projectNamePromptMock.mockRejectedValue(new Error("User cancelled"));
+
+    await createProject(undefined, {});
+
+    expect(existsSync(join(root!, "prompted-app"))).toBe(false);
+    expect(stagingLeftovers(root!)).toEqual([]);
+  });
+
+  it("skips git init with --no-git", async () => {
+    const tpl = createLocalTemplate(root!);
+
+    await createProject("no-git-app", { force: true, template: tpl, skipGitInit: true });
+
+    expect(existsSync(join(root!, "no-git-app", "package.json"))).toBe(true);
+    expect(existsSync(join(root!, "no-git-app", ".git"))).toBe(false);
+  });
+
+  it("clones through git when --git is passed and drops the template history", async () => {
+    const repo = join(root!, "git-template");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "git-tpl", scripts: { dev: "vite" } }), "utf8");
+    writeFileSync(join(repo, "src", "main.ts"), "export {};\n", "utf8");
+    execSync(
+      "git init -q && git add -A && git -c user.email=test@example.com -c user.name=test commit -qm init",
+      { cwd: repo, stdio: "ignore" },
+    );
+
+    await createProject("cloned-app", { force: true, template: `file://${repo}`, cloneWithGit: true });
+
+    const target = join(root!, "cloned-app");
+    const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { name: string };
+    expect(pkg.name).toBe("cloned-app");
+    expect(existsSync(join(target, "src", "main.ts"))).toBe(true);
+    /** 克隆后删掉 .git 并重新 init：目录里没有模板的提交历史。 */
+    expect(() => execSync("git log", { cwd: target, stdio: "ignore" })).toThrow();
     expect(stagingLeftovers(root!)).toEqual([]);
   });
 });

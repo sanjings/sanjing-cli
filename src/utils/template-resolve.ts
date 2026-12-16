@@ -25,9 +25,13 @@ export interface ResolvableTemplate {
   source: string;
   /** 额外可命中的名字，例如内置模板的仓库目录名。 */
   aliases?: string[];
+  /** 清单里标注的拉取通道（如 `git`）；命中时 create 会改走 git clone。 */
+  protocol?: string;
 }
 
-export type ResolvedTemplate = { kind: "local"; absolutePath: string } | { kind: "remote"; source: string };
+export type ResolvedTemplate =
+  | { kind: "local"; absolutePath: string }
+  | { kind: "remote"; source: string; protocol?: string };
 
 /** 匹配 `owner/repo` 或带 ref 的 `owner/repo#tag`；不加协议前缀 */
 const OWNER_REPO = /^[\w.-]+\/[\w.-]+(?:#[\w.-]+)?$/;
@@ -50,7 +54,7 @@ export function resolveTemplateSpec(raw: string, cwd: string, catalog: Resolvabl
   const matched = catalog.find((item) => item.name === trimmed || item.aliases?.includes(trimmed));
   if (matched) {
     /** 自定义模板的 source 可能本身就是本地路径，仍然按本地模板处理。 */
-    return resolveSource(matched.source, cwd);
+    return resolveSource(matched.source, cwd, matched.protocol);
   }
 
   if (/^[a-z]+:/i.test(trimmed)) {
@@ -66,11 +70,11 @@ export function resolveTemplateSpec(raw: string, cwd: string, catalog: Resolvabl
 }
 
 /** 模板 source 既可能是 giget 源，也可能是本地目录，按同一条本地判定规则分流。 */
-function resolveSource(source: string, cwd: string): ResolvedTemplate {
+function resolveSource(source: string, cwd: string, protocol?: string): ResolvedTemplate {
   if (isLocalTemplatePath(source)) {
     return { kind: "local", absolutePath: resolve(cwd, source) };
   }
-  return { kind: "remote", source };
+  return protocol ? { kind: "remote", source, protocol } : { kind: "remote", source };
 }
 
 /**

@@ -3,13 +3,16 @@
  *
  * 依赖关系简图：commander 只负责传 projectName + InitOptions；本文件负责
  * 校验名 → 处理目标目录冲突 → 解析模板源（内置 / 远程 / 本地）→ 拉取或复制
- * → 改 package.json → 替换 {{占位符}} → 可选 git init → 打印下一步命令。
+ * → 改 package.json → 替换 {{占位符}} → 可选 git init / 装依赖 → 打印下一步命令。
  *
  * 覆盖安全：目标目录已存在时，**不再先删旧目录**。模板先被拉取/复制到目标同级的
  * 临时目录，等拉取、package.json 改写、占位符渲染都成功后才原子替换目标目录；
  * 用户取消或任一步失败只会清掉临时目录，旧目录保持完整。
+ *
+ * 拉取通道：默认 giget 压缩包（可带 Token 拉私有仓库）；`--git` 或模板清单里
+ * `protocol: "git"` 时改走 `git clone --depth=1`，复用本机 SSH Key / Git 凭据。
  */
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { cp, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -20,11 +23,13 @@ import validateNpmPackageName from "validate-npm-package-name";
 
 import type { InitOptions } from "./commander.js";
 import { CLI_BIN_NAME } from "./config.js";
-import { overwritePrompt, templatePrompt } from "./prompt.js";
+import { overwritePrompt, projectNamePrompt, templatePrompt } from "./prompt.js";
+import { redactSecrets, resolveTemplateAuth } from "./utils/auth.js";
 import type { CatalogTemplate } from "./utils/catalog.js";
 import { loadCatalog, printWarnings } from "./utils/catalog.js";
+import { cloneTemplateToDir, removeGitMetadata } from "./utils/git-clone.js";
 import { loadingFn } from "./utils/loading.js";
-import { detectPackageManager, formatDevCommand, formatInstallCommand } from "./utils/pm.js";
+import { formatInstallCommand, formatScriptCommand, installArgs, resolveProjectStartHint } from "./utils/pm.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import { renderTemplatePlaceholders } from "./utils/render.js";
 import { SKIP_DIR_NAMES } from "./utils/skip-names.js";
@@ -39,11 +44,15 @@ import { resolveTemplateSpec, type ResolvedTemplate } from "./utils/template-res
  * - 目标存在但不是目录（同名文件）：无法处理，抛错。
  *
  * 模板来源：优先用 `options.template`（命令行 `-t`）；没传才弹 templatePrompt。
+ * `projectName` 省略时先交互式输入（`s-cli init` 直接回车走这条）。
  */
-export async function createProject(projectName: string, options: InitOptions): Promise<void> {
-  const targetDir = join(process.cwd(), projectName);
+export async function createProject(projectName: string | undefined, options: InitOptions): Promise<void> {
+  const resolvedName = await resolveProjectName(projectName);
+  if (!resolvedName) return;
 
-  if (!assertValidPackageName(projectName)) {
+  const targetDir = join(process.cwd(), resolvedName);
+
+  if (!assertValidPackageName(resolvedName)) {
     throw new Error("Invalid project name");
   }
 
@@ -85,6 +94,7 @@ export async function createProject(projectName: string, options: InitOptions): 
   }
 
   const resolved = resolveTemplateSpec(templateInput, process.cwd(), catalog);
+  const useGitChannel = resolved.kind === "remote" && (options.cloneWithGit === true || resolved.protocol === "git");
 
   /**
    * 临时目录放在目标同级目录下：与目标同一个文件系统，替换时 rename 才能原子完成
@@ -94,10 +104,10 @@ export async function createProject(projectName: string, options: InitOptions): 
   let committed = false;
 
   try {
-    await fetchIntoStaging(resolved, stagingDir);
-    rewritePackageJsonName(stagingDir, projectName);
+    await fetchIntoStaging(resolved, stagingDir, useGitChannel);
+    rewritePackageJsonName(stagingDir, resolvedName);
 
-    await renderTemplatePlaceholders(stagingDir, buildRenderVars(projectName));
+    await renderTemplatePlaceholders(stagingDir, buildRenderVars(resolvedName));
 
     await replaceTarget(stagingDir, targetDir, targetExists);
     committed = true;
@@ -109,30 +119,86 @@ export async function createProject(projectName: string, options: InitOptions): 
     }
   }
 
-  tryGitInit(targetDir);
-  printSuccessHints(projectName);
+  if (options.skipGitInit !== true) {
+    tryGitInit(targetDir);
+  }
+
+  const installed = options.install === true ? runInstall(targetDir) : false;
+
+  printSuccessHints(targetDir, resolvedName, installed);
 }
 
-/** 拉取或复制模板到临时目录；失败直接把原始错误抛给上层。 */
-async function fetchIntoStaging(resolved: ResolvedTemplate, stagingDir: string): Promise<void> {
+/**
+ * 命令行给了名字就用命令行的；没给则交互式输入。
+ * 返回 undefined 表示用户在输入环节取消（上层安静退出，退出码 0）。
+ */
+async function resolveProjectName(projectName: string | undefined): Promise<string | undefined> {
+  const provided = projectName?.trim();
+  if (provided) return provided;
+
+  try {
+    return await projectNamePrompt((value) => validateProjectName(value) ?? "");
+  } catch (error) {
+    if (isUserCancelled(error)) {
+      console.log(chalk.yellow("\nOperation cancelled."));
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/**
+ * 包名校验，返回错误文案（供交互式输入原地提示）。
+ * `validate-npm-package-name` 返回三类结果：完全合法、完全不合法、老包名兼容（Legacy）；
+ * 新开仓库场景只看 validForNewPackages。
+ */
+export function validateProjectName(name: string): string | undefined {
+  const { validForNewPackages, errors } = validateNpmPackageName(name);
+  if (validForNewPackages) return undefined;
+  return errors?.length ? errors.join(", ") : "Invalid npm package name";
+}
+
+/**
+ * 拉取或复制模板到临时目录；失败直接把原始错误抛给上层。
+ * - 本地路径：fs.cp；
+ * - `--git` / `protocol: "git"`：git clone 后删掉 `.git`，新项目不继承模板历史；
+ * - 其余：giget 压缩包，私有仓库按环境变量带 Token。
+ */
+async function fetchIntoStaging(resolved: ResolvedTemplate, stagingDir: string, useGitChannel: boolean): Promise<void> {
   if (resolved.kind === "local") {
     await loadingFn(() => copyLocalTemplate(resolved.absolutePath, stagingDir), "Copying local template...");
     return;
   }
 
+  if (useGitChannel) {
+    await loadingFn(async () => {
+      cloneTemplateToDir(resolved.source, stagingDir);
+      await removeGitMetadata(stagingDir);
+    }, "Cloning template with git...");
+    return;
+  }
+
   /**
    * giget 按需加载：本地模板路径不必拉进 giget。
-   * `dir` 指定解压目标；`force: true` 表示允许覆盖已存在文件。
+   * `dir` 指定解压目标；`force: true` 表示允许覆盖已存在文件；
+   * `auth` 只在拿到 Token 时传，公开仓库不带上多余参数。
    */
+  const auth = resolveTemplateAuth(resolved.source);
   const { downloadTemplate } = await import("giget");
-  await loadingFn(
-    () =>
-      downloadTemplate(resolved.source, {
-        dir: stagingDir,
-        force: true,
-      }),
-    "Downloading template. Please wait...",
-  );
+  try {
+    await loadingFn(
+      () =>
+        downloadTemplate(resolved.source, {
+          dir: stagingDir,
+          force: true,
+          ...(auth.token ? { auth: auth.token } : {}),
+        }),
+      "Downloading template. Please wait...",
+    );
+  } catch (error) {
+    /** giget 的报错可能带请求 URL，统一按 Token 值脱敏后再抛。 */
+    throw new Error(redactSecrets(describeError(error), [auth.token]));
+  }
 }
 
 /**
@@ -184,11 +250,13 @@ function isUserCancelled(error: unknown): boolean {
   return error instanceof Error && error.message === "User cancelled";
 }
 
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * 用 npm 的包名规则校验目录名（同时也会变成 package.json 里的 `"name"`）。
- *
- * `validate-npm-package-name` 返回三类结果：完全合法、完全不合法、老包名兼容（Legacy）。
- * 这里只关心「新开仓库」场景，因此以 validForNewPackages 为准；warnings 仅提示。
+ * warnings（老包名兼容提示）只提示，不算失败。
  */
 function assertValidPackageName(name: string): boolean {
   const { validForNewPackages, errors, warnings } = validateNpmPackageName(name);
@@ -235,14 +303,47 @@ function tryGitInit(projectRoot: string): void {
 }
 
 /**
- * 末尾的人话指引：`cd` + 装依赖 + 跑 dev。
- * 安装命令随 detectPackageManager() 变化，避免 pnpm 用户看到一堆 npm 用语。
+ * `--install`：用项目 package.json 里声明的包管理器装依赖。
+ * 输出直接透传（用户要看到真实进度），失败则抛错。
  */
-function printSuccessHints(projectName: string): void {
-  const pm = detectPackageManager();
+function runInstall(projectRoot: string): boolean {
+  const { packageManager } = resolveProjectStartHint(projectRoot);
+  const command = formatInstallCommand(packageManager);
+
+  console.log(chalk.gray(`\r\nRunning ${command}...`));
+
+  const result = spawnSync(packageManager, installArgs(packageManager), {
+    cwd: projectRoot,
+    stdio: "inherit",
+    shell: process.platform === "win32",
+  });
+
+  if (result.error) {
+    throw new Error(`Failed to run ${command}: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(`${command} exited with code ${String(result.status)}`);
+  }
+  return true;
+}
+
+/**
+ * 末尾的人话指引：`cd` + 装依赖 + 启动。
+ *
+ * 启动命令取自生成目录里 package.json 的真实 `packageManager` 与 `scripts`
+ * （dev > serve > start），装依赖用的是同一个包管理器；
+ * `--install` 已经装过时不再重复打印安装命令。
+ */
+function printSuccessHints(projectRoot: string, projectName: string, installed: boolean): void {
+  const { packageManager, script } = resolveProjectStartHint(projectRoot);
+
   console.log(`\r\n${symbol.success} Successfully created project ${chalk.cyan(projectName)}!`);
   console.log(`\r\n  ${chalk.gray("cd")} ${chalk.cyan(projectName)}`);
-  console.log(`  ${chalk.gray(formatInstallCommand(pm))}`);
-  console.log(`  ${chalk.gray(formatDevCommand(pm))}`);
+  if (!installed) {
+    console.log(`  ${chalk.gray(formatInstallCommand(packageManager))}`);
+  }
+  if (script) {
+    console.log(`  ${chalk.gray(formatScriptCommand(packageManager, script))}`);
+  }
   console.log(`\r\nSee ${chalk.cyan(`${CLI_BIN_NAME} init --help`)} for more options.\r\n`);
 }

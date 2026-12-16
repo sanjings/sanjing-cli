@@ -41,6 +41,23 @@ describe("resolveTemplateSpec", () => {
     });
   });
 
+  it("carries the catalog protocol so git-based templates can skip giget", () => {
+    const catalog: CatalogTemplate[] = [
+      {
+        name: "private-tpl",
+        source: "git@example.com:org/private-template.git",
+        origin: "registry",
+        protocol: "git",
+      },
+    ];
+
+    expect(resolveTemplateSpec("private-tpl", cwd, catalog)).toEqual({
+      kind: "remote",
+      source: "git@example.com:org/private-template.git",
+      protocol: "git",
+    });
+  });
+
   it("treats a local catalog source as a local template", () => {
     const catalog: CatalogTemplate[] = [{ name: "my-tpl", source: "./templates/my-tpl", origin: "local" }];
     expect(resolveTemplateSpec("my-tpl", cwd, catalog)).toEqual({
@@ -49,8 +66,7 @@ describe("resolveTemplateSpec", () => {
     });
   });
 
-  it("treats owner/repo as github shorthand", () => {
-    const r = resolveTemplateSpec("foo/bar", cwd, builtins);
+  it("treats owner/repo as github shorthand", () => {    const r = resolveTemplateSpec("foo/bar", cwd, builtins);
     expect(r).toEqual({ kind: "remote", source: "github:foo/bar" });
   });
 

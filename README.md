@@ -42,21 +42,33 @@ s-cli init my-app
 # 指定模板（内置 id、GitHub `owner/repo`，或 giget 支持的 `provider:src`）
 s-cli init my-app -t vue3-element-admin
 
-# 覆盖已存在目录：不加 -f 会先询问；加 -f 直接删除后重建
+# 覆盖已存在目录：不加 -f 会先询问；加 -f 直接替换后重建
 s-cli init my-app -f
 s-cli init my-app -t uni-ts -f
 
 # 使用本机目录作为模板
 s-cli init my-app -t ./my-local-template
+
+# 省略项目名：交互式输入（Ctrl+C 取消，退出码 0）
+s-cli init
+
+# 私有仓库 / 内网 Git：走 git clone，复用本机 SSH Key 或 Git 凭据
+s-cli init my-app -t git@example.com:org/private-template.git --git
+
+# 创建后跳过 git init，并自动安装依赖
+s-cli init my-app --no-git --install
 ```
 
 ### `init` 参数说明
 
-- **`<project-name>`**：生成目录名，同时会校验 **npm 包名**规则，并写入 `package.json` 的 `name`。
+- **`<project-name>`**：生成目录名，同时会校验 **npm 包名**规则，并写入 `package.json` 的 `name`。省略时交互式输入。
 - **`-f, --force`**：目标目录已存在时不再询问，直接覆盖。
-- **`-t, --template <spec>`**：模板来源。可以是模板名（内置、远端清单或本地自定义）、形如 `owner/repo` 的 GitHub 简写、`gitlab:` 等显式前缀，或以 `./`、绝对路径给出的本地文件夹。
+- **`-t, --template <spec>`**：模板来源。可以是模板名（内置、远端清单或本地自定义）、形如 `owner/repo` 的 GitHub 简写、`gitlab:` 等显式前缀，或 `./`、绝对路径给出的本地文件夹。
+- **`--git`**：改用 `git clone --depth=1` 拉取模板（模板清单里写 `protocol: "git"` 效果相同），拉取后清掉 `.git` 再按需重新初始化。
+- **`--no-git`**：创建后跳过 `git init`。
+- **`--install`**：创建后用模板 `package.json` 里声明的包管理器安装依赖。
 
-创建完成后会尝试在目录内执行 `git init`（未安装 git 则静默跳过）。终端里给出的 `pnpm install` / `yarn` / `npm install` 提示会尽量贴合你当前使用的包管理器。
+私有仓库走 giget 通道时可以透传 `GIGET_AUTH` / `GITHUB_TOKEN` / `GITLAB_TOKEN`，Token 不会出现在日志与报错里。创建完成后会尝试在目录内执行 `git init`（未安装 git 则静默跳过）；末尾的安装与启动提示会根据生成目录里 `package.json` 的 `packageManager` 与 `scripts`（`dev` > `serve` > `start`）生成。
 
 ## 模板管理
 

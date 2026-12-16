@@ -23,6 +23,11 @@ export interface CatalogTemplate {
   origin: TemplateOrigin;
   /** 兼容旧用法：内置模板的仓库目录名（如 `vue2-template`）也能被 `-t` 命中。 */
   aliases?: string[];
+  /**
+   * 清单作者标注的拉取通道。目前只有 `git` 有特殊含义：
+   * 命中该值的模板默认走 `git clone`，而不是 giget 压缩包。
+   */
+  protocol?: string;
 }
 
 /** 内置模板表 → 目录条目；source 固定拼 `github:sanjings/`，保持公开开源来源。 */

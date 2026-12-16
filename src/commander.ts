@@ -16,6 +16,12 @@ import { CLI_BIN_NAME, VERSION } from "./config.js";
 export interface InitOptions {
   force?: boolean;
   template?: string;
+  /** `--git`：模板改走 `git clone --depth=1`。 */
+  cloneWithGit?: boolean;
+  /** `--no-git`：创建后跳过 `git init`。 */
+  skipGitInit?: boolean;
+  /** `--install`：创建后用项目自身的包管理器安装依赖。 */
+  install?: boolean;
 }
 
 /** `template add` 的可选项 */
@@ -32,7 +38,7 @@ export interface TemplateAddOptions {
  */
 export type CliAction =
   | { type: "list" }
-  | { type: "init"; projectName: string; options: InitOptions }
+  | { type: "init"; projectName?: string; options: InitOptions }
   | { type: "template-list" }
   | { type: "template-add"; name: string; source: string; options: TemplateAddOptions }
   | { type: "template-remove"; name: string }
@@ -77,22 +83,28 @@ export async function parseCli(): Promise<CliAction> {
     });
 
   program
-    .command("init <project-name>")
+    .command("init [project-name]")
     .description("create a new project")
     .option("-f, --force", "overwrite target directory if it exists")
     .option("-t, --template <spec>", "template name, owner/repo[#ref], provider:src, or local path")
-    .action((projectName: string, opts: InitOptions) => {
-      if (!projectName?.trim()) {
-        console.error(chalk.red("Error: project name is required"));
-        process.exitCode = 1;
-        return;
-      }
+    .option("--git", "clone the template with git instead of downloading a tarball")
+    .option("--no-git", "skip git init in the new project")
+    .option("--install", "install dependencies after creating the project")
+    .action((projectName: string | undefined, opts: InitOptions) => {
+      /**
+       * commander 把 `--no-git` 也解析进 `git` 字段，两个 flag 无法各自表达；
+       * 这里按原始 argv 判定，允许 `--git --no-git`（克隆后不重新初始化）同时出现。
+       */
+      const argv = process.argv.slice(2);
       action = {
         type: "init",
-        projectName: projectName.trim(),
+        projectName: projectName?.trim() || undefined,
         options: {
           force: opts.force,
           template: opts.template,
+          cloneWithGit: argv.includes("--git"),
+          skipGitInit: argv.includes("--no-git"),
+          install: opts.install,
         },
       };
     });

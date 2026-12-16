@@ -6,9 +6,28 @@
  *   由入口安静退出（退出码 0，不向用户暴露底层栈）。
  * - select 的 value 是模板名，catalog 负责按名字找回 source。
  */
-import { confirm, isCancel, select } from "@clack/prompts";
+import { confirm, isCancel, select, text } from "@clack/prompts";
 
 import type { CatalogTemplate } from "./utils/catalog.js";
+
+/**
+ * 省略 `<project-name>` 时交互式输入（`s-cli init` 直接回车走这里）。
+ *
+ * 校验交给调用方传入（commander 解析层不该依赖 npm 包名规则），
+ * 返回错误文案即可让 clack 原地提示，用户不用重跑命令。
+ */
+export async function projectNamePrompt(validate: (name: string) => string | undefined): Promise<string> {
+  const answer = await text({
+    message: "Project name:",
+    placeholder: "my-app",
+    validate: (value) => validate((value ?? "").trim()),
+  });
+
+  if (isCancel(answer)) {
+    throw new Error("User cancelled");
+  }
+  return answer.trim();
+}
 
 /**
  * 目标目录已存在且用户 **没有** 传 `-f` 时弹出。
