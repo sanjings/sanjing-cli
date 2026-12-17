@@ -19,7 +19,7 @@ pnpm run lint
 | 脚本 | 做什么 |
 | --- | --- |
 | `build` | `tsc`，产物在 `dist/` |
-| `cli` | `node dist/index.js`。参数写在 `--` 后面，和全局命令相同 |
+| `cli` | `node dist/cli.js`。参数写在 `--` 后面，和全局命令相同 |
 | `dev` | `tsc -w`。另开一个终端，改完 TS 后再跑 `pnpm run cli -- …` |
 | `test` | `vitest run` |
 | `lint` | `eslint .` |
@@ -28,7 +28,7 @@ pnpm run lint
 
 ## 用本地构建试跑全局命令
 
-`s-cli` 与 `sanjing-cli` 都指向 `bin/cmd`，入口加载 `dist/index.js`。先编译，再把当前仓库链到全局：
+`s-cli` 与 `sanjing-cli` 都指向 `bin/cmd`，入口加载 `dist/cli.js`（进程级监听与顶层启动在 `src/cli.ts`，`src/index.ts` 只导出 `init()`，导入无副作用）。先编译，再把当前仓库链到全局：
 
 ```bash
 pnpm install

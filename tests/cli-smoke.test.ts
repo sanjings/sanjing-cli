@@ -1,0 +1,278 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const binEntry = join(repoRoot, "bin", "cmd");
+const distEntry = join(repoRoot, "dist", "cli.js");
+const tscBin = join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+
+interface CliResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** 冒烟测试始终基于最新编译产物：先跑一次 tsc，不依赖调用方是否已经 build。 */
+beforeAll(() => {
+  const compiled = spawnSync(process.execPath, [tscBin], { cwd: repoRoot, encoding: "utf8", timeout: 60000 });
+  if (compiled.error) throw compiled.error;
+  if (compiled.status !== 0) {
+    throw new Error(
+      `tsc failed with exit ${String(compiled.status)}\n${compiled.stdout ?? ""}\n${compiled.stderr ?? ""}`,
+    );
+  }
+}, 60000);
+
+function makeEnv(configDir: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.SANJING_CLI_REGISTRY;
+  delete env.GIGET_AUTH;
+  delete env.GITHUB_TOKEN;
+  delete env.GITLAB_TOKEN;
+  delete env.npm_config_user_agent;
+  delete env.FORCE_COLOR;
+  env.SANJING_CLI_CONFIG_DIR = configDir;
+  env.NO_COLOR = "1";
+  env.NO_UPDATE_NOTIFIER = "1";
+  return { ...env, ...extra };
+}
+
+function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv, entry = binEntry): CliResult {
+  const result = spawnSync(process.execPath, [entry, ...args], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+function expectStatus(result: CliResult, expected: number): void {
+  if (result.status !== expected) {
+    throw new Error(
+      `expected exit code ${String(expected)}, got ${String(result.status)}\n` +
+        `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+    );
+  }
+}
+
+function createSmokeTemplate(root: string): string {
+  const tpl = join(root, "smoke-template");
+  mkdirSync(join(tpl, "src"), { recursive: true });
+  writeFileSync(
+    join(tpl, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "template-placeholder",
+        version: "0.1.0",
+        packageManager: "pnpm@9.15.0",
+        scripts: { dev: "vite" },
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+  writeFileSync(join(tpl, "README.md"), "# {{projectName}}\n\nAuthor: {{author}} ({{year}})\n", "utf8");
+  writeFileSync(join(tpl, ".env.example"), "APP_NAME={{projectName}}\n", "utf8");
+  writeFileSync(join(tpl, "src", "main.ts"), 'export const name = "{{projectName}}";\n', "utf8");
+  return tpl;
+}
+
+function stagingLeftovers(dir: string): string[] {
+  return readdirSync(dir).filter((name) => name.includes(".staging-") || name.includes(".backup-"));
+}
+
+describe("compiled CLI subprocess smoke", () => {
+  let root: string | undefined;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "s-cli-smoke-"));
+  });
+
+  afterEach(() => {
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+      root = undefined;
+    }
+  });
+
+  it("creates a project from a local template, rendering placeholders and rewriting package.json", () => {
+    const tpl = createSmokeTemplate(root!);
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const env = makeEnv(join(root!, "config"), { npm_init_author_name: "Smoke Tester" });
+
+    const result = runCli(["init", "smoke-app", "--template", tpl, "--no-git"], work, env);
+    expectStatus(result, 0);
+
+    const target = join(work, "smoke-app");
+    const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as Record<string, unknown>;
+    expect(pkg).toEqual({
+      name: "smoke-app",
+      version: "0.1.0",
+      packageManager: "pnpm@9.15.0",
+      scripts: { dev: "vite" },
+    });
+
+    const year = String(new Date().getFullYear());
+    expect(readFileSync(join(target, "README.md"), "utf8")).toBe(`# smoke-app\n\nAuthor: Smoke Tester (${year})\n`);
+    expect(readFileSync(join(target, ".env.example"), "utf8")).toBe("APP_NAME=smoke-app\n");
+    expect(readFileSync(join(target, "src", "main.ts"), "utf8")).toBe('export const name = "smoke-app";\n');
+    expect(existsSync(join(target, ".git"))).toBe(false);
+    expect(result.stdout).toContain("Successfully created project");
+  });
+
+  it("overwrites an existing directory with --force and keeps it intact when template creation fails", () => {
+    const tpl = createSmokeTemplate(root!);
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const target = join(work, "smoke-app");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep.txt"), "old-content", "utf8");
+    const env = makeEnv(join(root!, "config"));
+
+    const failed = runCli(["init", "smoke-app", "--template", join(root!, "missing-template"), "--force"], work, env);
+    expectStatus(failed, 1);
+    expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("old-content");
+    expect(existsSync(join(target, "package.json"))).toBe(false);
+    expect(stagingLeftovers(work)).toEqual([]);
+
+    const replaced = runCli(["init", "smoke-app", "--template", tpl, "--force", "--no-git"], work, env);
+    expectStatus(replaced, 0);
+    expect(existsSync(join(target, "keep.txt"))).toBe(false);
+    const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { name: string };
+    expect(pkg.name).toBe("smoke-app");
+    expect(readFileSync(join(target, "README.md"), "utf8")).toContain("# smoke-app");
+    expect(stagingLeftovers(work)).toEqual([]);
+  });
+
+  it("lists templates and manages local templates and registry settings through template subcommands", () => {
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const configDir = join(root!, "config");
+    const env = makeEnv(configDir);
+
+    const list = runCli(["list"], work, env);
+    expectStatus(list, 0);
+    expect(list.stdout).toContain("Available templates");
+    expect(list.stdout).toContain("vue3-element-admin");
+    expect(list.stdout).toContain("built-in: github:sanjings/vue3-element-admin");
+
+    const added = runCli(
+      [
+        "template",
+        "add",
+        "local-smoke",
+        "github:acme/local-smoke",
+        "--description",
+        "Smoke template",
+        "--tags",
+        "smoke,test",
+      ],
+      work,
+      env,
+    );
+    expectStatus(added, 0);
+    expect(added.stdout).toContain("Added template local-smoke");
+
+    const templateList = runCli(["template", "list"], work, env);
+    expectStatus(templateList, 0);
+    expect(templateList.stdout).toContain("local-smoke");
+    expect(templateList.stdout).toContain("local: github:acme/local-smoke");
+    expect(templateList.stdout).toContain("[smoke, test]");
+
+    const removed = runCli(["template", "remove", "local-smoke"], work, env);
+    expectStatus(removed, 0);
+    expect(removed.stdout).toContain("Removed template local-smoke");
+
+    const registryUrl = "https://example.com/templates.json";
+    const set = runCli(["template", "registry", "set", registryUrl], work, env);
+    expectStatus(set, 0);
+    expect(set.stdout).toContain(`Registry URL set to ${registryUrl}.`);
+
+    const show = runCli(["template", "registry", "show"], work, env);
+    expectStatus(show, 0);
+    expect(show.stdout).toContain(registryUrl);
+
+    const reset = runCli(["template", "registry", "reset"], work, env);
+    expectStatus(reset, 0);
+    expect(reset.stdout).toContain("Registry URL reset");
+
+    const config = JSON.parse(readFileSync(join(configDir, "config.json"), "utf8")) as {
+      templates: unknown[];
+      registry: Record<string, unknown>;
+    };
+    expect(config.templates).toEqual([]);
+    expect(config.registry.url).toBeUndefined();
+  });
+
+  it("runs doctor health checks and exits non-zero on a corrupt config", () => {
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const configDir = join(root!, "config");
+    const env = makeEnv(configDir);
+
+    const healthy = runCli(["doctor"], work, env);
+    expectStatus(healthy, 0);
+    expect(healthy.stdout).toContain("s-cli doctor");
+    expect(healthy.stdout).toContain("PASS");
+    expect(healthy.stdout).toContain("Node.js");
+    expect(healthy.stdout).toContain("0 failed");
+
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "config.json"), "{ broken", "utf8");
+
+    const corrupt = runCli(["doctor"], work, env);
+    expectStatus(corrupt, 1);
+    expect(corrupt.stdout).toContain("FAIL Config file");
+    expect(corrupt.stdout).toContain("1 failed");
+  });
+
+  it("runs through both the bin wrapper and the compiled CLI entry", () => {
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const env = makeEnv(join(root!, "config"));
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { version: string };
+    const expected = `v${pkg.version}`;
+
+    const viaBin = runCli(["-v"], work, env);
+    expectStatus(viaBin, 0);
+    expect(viaBin.stdout.trim()).toBe(expected);
+
+    const viaDist = runCli(["-v"], work, env, distEntry);
+    expectStatus(viaDist, 0);
+    expect(viaDist.stdout.trim()).toBe(expected);
+  });
+
+  it("imports the compiled library entry without side effects", () => {
+    const env = makeEnv(join(root!, "config"));
+    const entryUrl = pathToFileURL(join(repoRoot, "dist", "index.js")).href;
+    const script = [
+      'const before = [process.listenerCount("unhandledRejection"), process.listenerCount("uncaughtException")];',
+      `const mod = await import(${JSON.stringify(entryUrl)});`,
+      'const after = [process.listenerCount("unhandledRejection"), process.listenerCount("uncaughtException")];',
+      'if (typeof mod.init !== "function") process.exit(2);',
+      "if (before[0] !== after[0] || before[1] !== after[1]) process.exit(3);",
+      "await new Promise((resolve) => setTimeout(resolve, 20));",
+    ].join(" ");
+
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: repoRoot,
+      env,
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    if (result.error) throw result.error;
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+  });
+});

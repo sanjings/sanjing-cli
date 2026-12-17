@@ -1,9 +1,9 @@
 /**
- * CLI 进程入口（对应 package.json 里 bin 指向的 ../dist/index.js）。
+ * 业务入口模块：导出 init() 供 CLI 引导层（src/cli.ts）和测试调用。
  *
+ * 本模块导入时无副作用；进程级监听与顶层启动在 src/cli.ts，由 bin/cmd 加载编译后的 dist/cli.js。
  * 启动顺序：parseCli 解析子命令 → list / template 等只访问配置或打印清单；init 则动态加载 createProject。
  * update-notifier 延后到 setImmediate，避免拖慢 list / -v 等轻量路径。
- * 全局注册的两个 process.on 是兜底：防止某个路径忘记 await 导致进程静默退出或悬挂 Promise。
  */
 import chalk from "chalk";
 import symbol from "log-symbols";
@@ -69,16 +69,3 @@ export async function init(): Promise<void> {
     process.exit(1);
   }
 }
-
-process.on("unhandledRejection", (reason, promise) => {
-  console.error(chalk.red(`\n${symbol.error} Unhandled Rejection at:`, promise, "reason:", reason));
-  process.exit(1);
-});
-
-process.on("uncaughtException", (err) => {
-  console.error(chalk.red(`\n${symbol.error} Uncaught Exception:`, err));
-  process.exit(1);
-});
-
-/** 顶层立刻执行；void 表示刻意忽略返回的 Promise（错误已在 init 内处理） */
-void init();

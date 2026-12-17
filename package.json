@@ -9,6 +9,14 @@
     "name": "sanjing",
     "email": "sanjings@qq.com"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sanjings/sanjing-cli.git"
+  },
+  "homepage": "https://github.com/sanjings/sanjing-cli#readme",
+  "bugs": {
+    "url": "https://github.com/sanjings/sanjing-cli/issues"
+  },
   "bin": {
     "s-cli": "./bin/cmd",
     "sanjing-cli": "./bin/cmd"
@@ -21,7 +29,7 @@
   "scripts": {
     "preinstall": "npx only-allow pnpm",
     "build": "tsc",
-    "cli": "node dist/index.js",
+    "cli": "node dist/cli.js",
     "dev": "tsc -w",
     "clean": "rimraf dist",
     "test": "vitest run",

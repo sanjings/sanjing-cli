@@ -22,7 +22,7 @@ export interface ProjectStartHint {
 /**
  * 读 `npm_config_user_agent`：npm / yarn / pnpm 在调用子进程时都会注入。
  *
- * 为什么默认回落到 npm：纯 node dist/index.js、或未设置 UA 时，至少给出一套通用命令，
+ * 为什么默认回落到 npm：纯 node dist/cli.js、或未设置 UA 时，至少给出一套通用命令，
  * 而不是瞎猜 pnpm。
  */
 export function detectPackageManager(env: NodeJS.ProcessEnv = process.env): PackageManagerName {

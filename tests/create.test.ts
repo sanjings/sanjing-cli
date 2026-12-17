@@ -10,6 +10,7 @@ import {
 import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
@@ -182,7 +183,7 @@ describe("createProject overwrite safety", () => {
       { cwd: repo, stdio: "ignore" },
     );
 
-    await createProject("cloned-app", { force: true, template: `file://${repo}`, cloneWithGit: true });
+    await createProject("cloned-app", { force: true, template: pathToFileURL(repo).href, cloneWithGit: true });
 
     const target = join(root!, "cloned-app");
     const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { name: string };
