@@ -16,6 +16,11 @@ describe("parseCli", () => {
     await expect(parseCli()).resolves.toEqual({ type: "list" });
   });
 
+  it("parses doctor", async () => {
+    process.argv = ["node", "s-cli", "doctor"];
+    await expect(parseCli()).resolves.toEqual({ type: "doctor" });
+  });
+
   it("parses init with flags", async () => {
     process.argv = ["node", "s-cli", "init", "my-app", "-f", "-t", "uni-ts"];
     await expect(parseCli()).resolves.toEqual({

@@ -38,6 +38,7 @@ export interface TemplateAddOptions {
  */
 export type CliAction =
   | { type: "list" }
+  | { type: "doctor" }
   | { type: "init"; projectName?: string; options: InitOptions }
   | { type: "template-list" }
   | { type: "template-add"; name: string; source: string; options: TemplateAddOptions }
@@ -80,6 +81,13 @@ export async function parseCli(): Promise<CliAction> {
     .description("list all available templates")
     .action(() => {
       action = { type: "list" };
+    });
+
+  program
+    .command("doctor")
+    .description("check Node.js, package managers, git, config and template registry")
+    .action(() => {
+      action = { type: "doctor" };
     });
 
   program

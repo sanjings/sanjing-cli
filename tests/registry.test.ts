@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   fetchRegistryTemplates,
+  inspectRegistryCache,
   loadRegistryTemplates,
   readRegistryCache,
   writeRegistryCache,
@@ -173,5 +174,32 @@ describe("registry cache and offline fallback", () => {
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, "{ broken", "utf8");
     expect(readRegistryCache(env)).toBeUndefined();
+  });
+
+  it("distinguishes a missing cache from a corrupt one for doctor", () => {
+    const env = makeEnv();
+    expect(inspectRegistryCache(env)).toEqual({ status: "missing" });
+
+    const cachePath = getRegistryCachePath(env);
+    mkdirSync(dirname(cachePath), { recursive: true });
+    writeFileSync(cachePath, "{ broken", "utf8");
+    const corruptJson = inspectRegistryCache(env);
+    expect(corruptJson.status).toBe("corrupt");
+
+    writeFileSync(cachePath, JSON.stringify({ url: "https://example.com/templates.json" }), "utf8");
+    expect(inspectRegistryCache(env).status).toBe("corrupt");
+
+    writeRegistryCache(
+      {
+        url: REGISTRY_URL,
+        fetchedAt: "2026-01-01T00:00:00.000Z",
+        templates: [{ name: "team-tpl", source: "github:acme/team-tpl" }],
+      },
+      env,
+    );
+    expect(inspectRegistryCache(env)).toMatchObject({
+      status: "valid",
+      cache: { url: REGISTRY_URL, templates: [{ name: "team-tpl", source: "github:acme/team-tpl" }] },
+    });
   });
 });

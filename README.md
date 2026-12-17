@@ -33,6 +33,9 @@ npm i -g sanjing-cli
 # 版本
 s-cli -v
 
+# 环境体检：Node / 包管理器 / git / 配置 / 缓存 / 远端清单
+s-cli doctor
+
 # 列出全部可用模板（内置 + 远端清单 + 本地自定义）
 s-cli list
 
@@ -69,6 +72,10 @@ s-cli init my-app --no-git --install
 - **`--install`**：创建后用模板 `package.json` 里声明的包管理器安装依赖。
 
 私有仓库走 giget 通道时可以透传 `GIGET_AUTH` / `GITHUB_TOKEN` / `GITLAB_TOKEN`，Token 不会出现在日志与报错里。创建完成后会尝试在目录内执行 `git init`（未安装 git 则静默跳过）；末尾的安装与启动提示会根据生成目录里 `package.json` 的 `packageManager` 与 `scripts`（`dev` > `serve` > `start`）生成。
+
+### 环境体检（`doctor`）
+
+`s-cli doctor` 逐项检查 Node.js 版本（`>=20.0.0`）、可用的包管理器（`pnpm` / `yarn` / `npm`）、`git`、本机配置与缓存以及已配置的远端模板清单，每项给出 `PASS` / `WARN` / `FAIL` 状态和修复建议；存在阻塞性项（如 Node 版本过低、配置损坏、无可用包管理器）时退出码非 0。
 
 ## 模板管理
 

@@ -41,24 +41,42 @@ export function resolveRegistryUrl(env: NodeJS.ProcessEnv = process.env): string
   }
 }
 
-/** 缓存只是加速与离线兜底，内容坏了就当没有，不要让 CLI 因此起不来。 */
-export function readRegistryCache(env: NodeJS.ProcessEnv = process.env): RegistryCache | undefined {
+/** 缓存文件体检结果：区分「还没缓存」与「缓存坏了」，供 doctor 给出不同提示。 */
+export type RegistryCacheInspection =
+  | { status: "missing" }
+  | { status: "valid"; cache: RegistryCache }
+  | { status: "corrupt"; reason: string };
+
+export function inspectRegistryCache(env: NodeJS.ProcessEnv = process.env): RegistryCacheInspection {
   const path = getRegistryCachePath(env);
-  if (!existsSync(path)) return undefined;
+  if (!existsSync(path)) return { status: "missing" };
 
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-    if (typeof parsed.url !== "string" || !parsed.url.trim() || typeof parsed.fetchedAt !== "string") {
-      return undefined;
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { status: "corrupt", reason: "expected a JSON object" };
+    }
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.url !== "string" || !record.url.trim() || typeof record.fetchedAt !== "string") {
+      return { status: "corrupt", reason: "missing or invalid url / fetchedAt fields" };
     }
     return {
-      url: parsed.url,
-      fetchedAt: parsed.fetchedAt,
-      templates: parseRegistryDocument(parsed),
+      status: "valid",
+      cache: {
+        url: record.url,
+        fetchedAt: record.fetchedAt,
+        templates: parseRegistryDocument(record),
+      },
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return { status: "corrupt", reason: describeError(error) };
   }
+}
+
+/** 缓存只是加速与离线兜底，内容坏了就当没有，不要让 CLI 因此起不来。 */
+export function readRegistryCache(env: NodeJS.ProcessEnv = process.env): RegistryCache | undefined {
+  const inspection = inspectRegistryCache(env);
+  return inspection.status === "valid" ? inspection.cache : undefined;
 }
 
 export function writeRegistryCache(cache: RegistryCache, env: NodeJS.ProcessEnv = process.env): void {

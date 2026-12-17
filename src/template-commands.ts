@@ -23,8 +23,8 @@ import {
   writeUserConfig,
 } from "./utils/user-config.js";
 
-/** index.ts 在非 init 分支统一调它，避免入口里堆一堆动态 import。 */
-export async function runTemplateAction(action: Exclude<CliAction, { type: "init" }>): Promise<void> {
+/** index.ts 在非 init / doctor 分支统一调它，避免入口里堆一堆动态 import。 */
+export async function runTemplateAction(action: Exclude<CliAction, { type: "init" } | { type: "doctor" }>): Promise<void> {
   switch (action.type) {
     case "list":
     case "template-list":

@@ -41,14 +41,23 @@ export async function init(): Promise<void> {
     const action = await parseCli();
     scheduleUpdateCheck();
 
-    if (action.type !== "init") {
-      const { runTemplateAction } = await import("./template-commands.js");
-      await runTemplateAction(action);
+    if (action.type === "init") {
+      const { createProject } = await import("./create.js");
+      await createProject(action.projectName, action.options);
       return;
     }
 
-    const { createProject } = await import("./create.js");
-    await createProject(action.projectName, action.options);
+    if (action.type === "doctor") {
+      const { runDoctorCommand } = await import("./doctor-command.js");
+      const report = await runDoctorCommand();
+      if (!report.ok) {
+        process.exitCode = 1;
+      }
+      return;
+    }
+
+    const { runTemplateAction } = await import("./template-commands.js");
+    await runTemplateAction(action);
   } catch (error) {
     if (error instanceof Error) {
       const message = error.message;
