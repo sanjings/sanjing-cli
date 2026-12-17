@@ -5,10 +5,12 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）。
+npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）；**1.2.0**（2026-12-17）尚未发布到 npm。
 这两次发布都没有对应的 git tag，文末链接指向当时的提交。日期取 npm 发布日。
 
 ## [Unreleased]
+
+## [1.2.0] - 2026-12-17
 
 ### Added
 
@@ -16,6 +18,11 @@ npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）
 - 新增本变更记录，并在 README 中链到此文件（[#4](https://github.com/sanjings/sanjing-cli/issues/4)）。
 - 仓库根目录增加 ISC `LICENSE`，与 `package.json` 的 `license` 一致（[#5](https://github.com/sanjings/sanjing-cli/issues/5)）。
 - 增加 [本地调试](docs/local-dev.md)：日常 `build` / `cli` / `dev` / `test` / `lint`、`pnpm link --global`（含 Windows 上 `global-bin-dir` 为空时的配置），以及用本地构建试跑 `s-cli` / `sanjing-cli`。README 只留短入口（[#6](https://github.com/sanjings/sanjing-cli/issues/6)）。
+- 支持本地自定义模板与远端 JSON 模板清单：新增 `template list/add/remove` 与 `template registry set|show|reset|sync` 子命令；同名模板优先级为 本地 > 远端 > 内置，远端清单带 schema 校验、超时、本地缓存与失败回退，并支持 `SANJING_CLI_CONFIG_DIR` 与 `SANJING_CLI_REGISTRY` 环境变量覆盖（[#13](https://github.com/sanjings/sanjing-cli/issues/13)）。
+- 私有仓库模板拉取鉴权：按 `GIGET_AUTH` > 平台 Token（`GITHUB_TOKEN` / `GITLAB_TOKEN`）解析凭据；新增 `--git` git clone 通道（支持 `github:` / `gitlab:` / `bitbucket:`、ssh/https/本地路径与 `#ref`）、`--no-git`、`--install` 以及省略项目名时的交互输入（[#14](https://github.com/sanjings/sanjing-cli/issues/14)）。
+- 新增 `s-cli doctor` 环境与模板源体检：检查 Node.js、可用包管理器、git、本机配置与缓存、远端清单连通性与 schema，输出 `PASS` / `WARN` / `FAIL`，存在阻塞项时退出码非 0（[#15](https://github.com/sanjings/sanjing-cli/issues/15)）。
+- 新增 `createProject` 集成测试与基于编译产物的双入口 CLI 子进程冒烟测试（覆盖 `bin/cmd` 与 `dist/cli.js` 的本地模板创建、占位符渲染、`package.json` 改写、覆盖取消/失败回滚、`template` 与 `doctor` 子命令），并补充 `src/index.ts` 导入无副作用测试（[#16](https://github.com/sanjings/sanjing-cli/issues/16)）。
+- `package.json` 补充 `repository`、`homepage`、`bugs` 元数据（[#16](https://github.com/sanjings/sanjing-cli/issues/16)）。
 
 ### Changed
 
@@ -23,10 +30,16 @@ npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）
 - 占位符渲染改为并行读写，目录遍历也并行。文本类型增加 `.txt`、`.toml`、`.svg`、`.xml`，并纳入 `.env*`、`.gitignore`、`.npmrc`、`.editorconfig`、`.prettierignore`、`.prettierrc`（[#1](https://github.com/sanjings/sanjing-cli/pull/1)）。
 - 从本地目录复制模板时跳过 `node_modules`、`.git`、`dist`、`build`、`coverage`（[#1](https://github.com/sanjings/sanjing-cli/pull/1)）。
 - README 增加 CI 与 npm 徽章，并写明 `main` 相对 npm **1.1.0** 仍有未发版变更、本周期不推 npm、内置模板不刷新（[#8](https://github.com/sanjings/sanjing-cli/pull/8)）。
+- `init` 交互从 `inquirer@8` 迁移到 `@clack/prompts`，Ctrl+C / ESC 取消统一安静退出（[#12](https://github.com/sanjings/sanjing-cli/issues/12)）。
+- CLI 入口解耦：进程级监听与顶层启动移到 `src/cli.ts`，`bin/cmd` 与 `cli` 脚本改为加载 `dist/cli.js`，`src/index.ts` 仅导出 `init()` 且导入无副作用（[#16](https://github.com/sanjings/sanjing-cli/issues/16)）。
+- GitHub Actions CI 矩阵扩展为 `ubuntu-latest` / `macos-latest` / `windows-latest` × Node 20/22，`lint` / `build` / `test` 拆分为独立步骤（[#16](https://github.com/sanjings/sanjing-cli/issues/16)）。
 
 ### Fixed
 
 - CI 的 `pnpm/action-setup` 不再写死 `version: 9`，只读取 `package.json` 的 `packageManager`（`pnpm@9.15.0`）。此前 Node 20 与 Node 22 会在安装 pnpm 时因版本冲突失败（[#7](https://github.com/sanjings/sanjing-cli/pull/7)）。
+- `init` 目标目录已存在时不再提前删除旧目录：模板先复制到同级临时目录，占位符渲染与 `package.json` 改写成功后再原子替换，失败或取消只清理临时目录并保留旧目录（[#12](https://github.com/sanjings/sanjing-cli/issues/12)）。
+- 测试中 `file://` 模板地址改用 `pathToFileURL` 构造，兼容 Windows 路径（[#16](https://github.com/sanjings/sanjing-cli/issues/16)）。
+- 统一并加固终端输出脱敏：模板与 registry 命令输出、`list` / `template list`、配置/清单警告与错误信息均经公共 `redactSecrets` 处理；收集 `GIGET_AUTH` 及 `*_TOKEN` / `*_PASSWORD` / `*_SECRET` / `*_API_KEY` 等环境 Token，遮盖 URL userinfo 与敏感查询参数，参数名先按 URL 语义解码再归一化匹配（覆盖 `access%5Ftoken`、`access-token`、`accessToken` 等写法），并处理含 `@` 密码与含 `)` 参数值等边界（[#17](https://github.com/sanjings/sanjing-cli/pull/17)）。
 
 ## [1.1.0] - 2026-05-05
 
@@ -66,6 +79,7 @@ npm 记录的 `gitHead` 是 [`188643b`](https://github.com/sanjings/sanjing-cli/
 - 声明运行要求为 Node.js 18 及以上。
 - 项目名若包含 `<>:"/\|?*` 或控制字符，则拒绝创建。
 
-[Unreleased]: https://github.com/sanjings/sanjing-cli/compare/24e2d5eb33410656229d7e1490021f8c678094f9...HEAD
+[Unreleased]: https://github.com/sanjings/sanjing-cli/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/sanjings/sanjing-cli/compare/24e2d5eb33410656229d7e1490021f8c678094f9...v1.2.0
 [1.1.0]: https://github.com/sanjings/sanjing-cli/compare/188643b099b54b66f525f65d4a7f8bf92dd01d71...24e2d5eb33410656229d7e1490021f8c678094f9
 [1.0.1]: https://github.com/sanjings/sanjing-cli/commit/188643b099b54b66f525f65d4a7f8bf92dd01d71
