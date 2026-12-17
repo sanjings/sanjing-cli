@@ -91,6 +91,32 @@ describe("redactSecrets", () => {
     expect(redactSecrets(text, [], env)).toBe("auth ***/***/***/***/***");
   });
 
+  it("redacts URL structure before replacing short env values", () => {
+    expect(redactSecrets("http://127.0.0.1:1/?access_token=ZX98765", [], { QA_TOKEN: "a" })).toBe(
+      "http://127.0.0.1:1/?access_token=***",
+    );
+    expect(redactSecrets("a template added", [], { QA_TOKEN: "a" })).toBe("a template added");
+  });
+
+  it("normalizes parameter names for hyphen and camelCase spellings", () => {
+    const text =
+      "http://127.0.0.1:1/?api-key=ZX98765&accessToken=ZX98765&apiKey=ZX98765&private-token=ZX98765&AcCeSs_ToKeN=ZX98765&page=2";
+    expect(redactSecrets(text, [], { QA_TOKEN: "a" })).toBe(
+      "http://127.0.0.1:1/?api-key=***&accessToken=***&apiKey=***&private-token=***&AcCeSs_ToKeN=***&page=2",
+    );
+  });
+
+  it("masks user info containing @ and query values containing punctuation", () => {
+    const text = "http://qa:p@ssPart@127.0.0.1:1/?password=test)Tail&note=te'st)Done";
+    expect(redactSecrets(text)).toBe("http://***@127.0.0.1:1/?password=***&note=te'st)Done");
+    expect(redactSecrets("http://qa:p@ssPart@127.0.0.1:1/?password=test)Tail")).not.toMatch(/ssPart|Tail/);
+  });
+
+  it("still masks real token values inside percent-encoded credentials", () => {
+    const text = "http://qa:p%40ss@127.0.0.1:1/?access_token=ZX98765";
+    expect(redactSecrets(text)).toBe("http://***@127.0.0.1:1/?access_token=***");
+  });
+
   it("uses process env when no env is supplied", () => {
     const previous = process.env.GITHUB_TOKEN;
     process.env.GITHUB_TOKEN = "process-token-fixture";

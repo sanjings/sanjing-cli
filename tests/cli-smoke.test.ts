@@ -342,4 +342,44 @@ describe("compiled CLI subprocess smoke", () => {
       );
     }
   }, 30000);
+
+  it("redacts URL credentials across token order, parameter naming, and punctuation boundaries through both entries", () => {
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const cases = [
+      {
+        label: "short env token does not break access_token",
+        extraEnv: { QA_TOKEN: "a" },
+        url: "http://127.0.0.1:1/?access_token=ZX98765",
+        expected: "access_token=***",
+      },
+      {
+        label: "hyphen and camelCase parameter names",
+        extraEnv: { QA_TOKEN: "a" },
+        url: "http://127.0.0.1:1/?api-key=ZX98765&accessToken=ZX98765",
+        expected: "api-key=***&accessToken=***",
+      },
+      {
+        label: "password containing @ and value containing )",
+        extraEnv: {},
+        url: "http://qa:p@ssPart@127.0.0.1:1/?password=test)Tail",
+        expected: "http://***@127.0.0.1:1/?password=***",
+      },
+    ];
+
+    for (const entry of [binEntry, distEntry]) {
+      cases.forEach((testCase, index) => {
+        const entryName = entry === binEntry ? "bin" : "dist";
+        const env = makeEnv(join(root!, "config", `${entryName}-${String(index)}`), testCase.extraEnv);
+        const result = runCli(["template", "registry", "set", testCase.url], work, env, entry);
+        expectStatus(result, 0);
+
+        const combined = `${result.stdout}\n${result.stderr}`;
+        expect(combined, `${entryName} ${testCase.label}`).toContain(testCase.expected);
+        expect(combined, `${entryName} ${testCase.label}`).not.toContain("ZX98765");
+        expect(combined, `${entryName} ${testCase.label}`).not.toContain("ssPart");
+        expect(combined, `${entryName} ${testCase.label}`).not.toContain("Tail");
+      });
+    }
+  }, 30000);
 });

@@ -52,53 +52,68 @@ export function collectEnvSecrets(env: NodeJS.ProcessEnv = process.env): string[
   return secrets;
 }
 
-/** URL 里常见的敏感查询参数名（含 access_token、private_token、key、secret、password 等）。 */
-const SENSITIVE_QUERY_PARAMS = [
-  "access_token",
+/** URL 里常见的敏感查询参数名（统一归一化为小写并去掉 `-` / `_` 后匹配）。 */
+const SENSITIVE_QUERY_PARAMS = new Set([
+  "accesstoken",
   "token",
-  "private_token",
-  "refresh_token",
-  "id_token",
-  "key",
-  "api_key",
+  "privatetoken",
+  "refreshtoken",
+  "idtoken",
   "apikey",
+  "key",
   "secret",
-  "client_secret",
+  "clientsecret",
+  "secretkey",
+  "privatekey",
   "password",
   "passwd",
   "pwd",
+  "passphrase",
   "auth",
   "authorization",
   "credential",
   "credentials",
   "signature",
   "sig",
-];
+  "sessiontoken",
+  "bearertoken",
+]);
 
-const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
-const SENSITIVE_QUERY_RE = new RegExp(`([?&](?:${SENSITIVE_QUERY_PARAMS.join("|")})=)[^&#\\s"'<>)]+`, "gi");
+/** 用户信息允许包含 `@`（如 `user:p@ss@host`），因此贪心匹配到 host 前的最后一个 `@`。 */
+const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi;
+/** 参数值以 `&` / `#` / 空白 / 双引号 / `<` / `>` 为界；`(`、`)`、`'` 等按值内容继续遮盖。 */
+const QUERY_PARAM_RE = /([?&])([^=&#\s"'<>]+)=([^&#\s"<>]+)/g;
+
+/** 只遮盖敏感查询参数的值，其余查询参数原样保留。 */
+function redactUrlQueryParams(text: string): string {
+  return text.replace(QUERY_PARAM_RE, (match: string, prefix: string, rawName: string) => {
+    const normalized = rawName.toLowerCase().replace(/[-_]/g, "");
+    return SENSITIVE_QUERY_PARAMS.has(normalized) ? `${prefix}${rawName}=***` : match;
+  });
+}
 
 /**
  * 统一脱敏：任何要打印到终端 / CI 日志 / 错误消息的文本都应经过这里。
  *
- * 依次处理三类敏感信息：
- * 1. 当前环境变量中的已知 Token/凭据值（以及调用方显式传入的 secrets）；
- * 2. URL 内嵌用户信息（`https://user:pass@host` → `https://***@host`）；
- * 3. 敏感查询参数值（`?access_token=xxx` → `?access_token=***`）。
+ * 顺序很重要：先做 URL 结构脱敏（userinfo、敏感查询参数），最后再做已知凭据值的精确替换。
+ * 否则像 `QA_TOKEN=a` 这类极短环境值会先把参数名 `access_token` 改成 `***ccess_token`，
+ * 导致后续查询参数规则失效而漏出明文。极短（长度 < 4）的已知值会跳过精确替换，
+ * 避免把正文/参数名改坏；真实 Token 场景由 URL 结构脱敏与长 Token 精确替换覆盖。
  */
 export function redactSecrets(
   text: string,
   secrets: Array<string | undefined> = [],
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  let result = text;
+  let result = text.replace(URL_USERINFO_RE, "$1***@");
+  result = redactUrlQueryParams(result);
 
   for (const secret of [...collectEnvSecrets(env), ...secrets]) {
-    if (!secret) continue;
+    if (!secret || secret.length < 4) continue;
     result = result.split(secret).join("***");
   }
 
-  return result.replace(URL_USERINFO_RE, "$1***@").replace(SENSITIVE_QUERY_RE, "$1***");
+  return result;
 }
 
 function readEnv(env: NodeJS.ProcessEnv, key: AuthSource): string | undefined {
