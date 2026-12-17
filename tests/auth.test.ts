@@ -112,6 +112,30 @@ describe("redactSecrets", () => {
     expect(redactSecrets("http://qa:p@ssPart@127.0.0.1:1/?password=test)Tail")).not.toMatch(/ssPart|Tail/);
   });
 
+  it("decodes percent-encoded and plus-encoded query parameter names before matching", () => {
+    const text =
+      "http://127.0.0.1:1/?access%5Ftoken=EncodedSample&access%2Dtoken=EncodedSample&api%5Fkey=EncodedSample&%61ccess_token=EncodedSample&page=2";
+    expect(redactSecrets(text, [], { QA_TOKEN: "a" })).toBe(
+      "http://127.0.0.1:1/?access%5Ftoken=***&access%2Dtoken=***&api%5Fkey=***&%61ccess_token=***&page=2",
+    );
+    expect(redactSecrets("http://127.0.0.1:1/?password+hash=EncodedSample")).toBe(
+      "http://127.0.0.1:1/?password+hash=EncodedSample",
+    );
+  });
+
+  it("does not throw on malformed percent-encoding in query parameter names", () => {
+    expect(redactSecrets("http://127.0.0.1:1/?bad%ZZname=EncodedSample&access_token=EncodedSample")).toBe(
+      "http://127.0.0.1:1/?bad%ZZname=EncodedSample&access_token=***",
+    );
+    expect(redactSecrets("http://127.0.0.1:1/?access%5Ftoken%ZZ=EncodedSample")).toBe(
+      "http://127.0.0.1:1/?access%5Ftoken%ZZ=EncodedSample",
+    );
+  });
+
+  it("masks percent-encoded values entirely", () => {
+    expect(redactSecrets("http://127.0.0.1:1/?password=Enc%40Sample")).toBe("http://127.0.0.1:1/?password=***");
+  });
+
   it("still masks real token values inside percent-encoded credentials", () => {
     const text = "http://qa:p%40ss@127.0.0.1:1/?access_token=ZX98765";
     expect(redactSecrets(text)).toBe("http://***@127.0.0.1:1/?access_token=***");

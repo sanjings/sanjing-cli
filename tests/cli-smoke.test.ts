@@ -382,4 +382,35 @@ describe("compiled CLI subprocess smoke", () => {
       });
     }
   }, 30000);
+
+  it("redacts percent-encoded query parameter names through both entries and keeps the raw config URL", () => {
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const url = "http://127.0.0.1:1/?access%5Ftoken=EncodedSample";
+
+    for (const entry of [binEntry, distEntry]) {
+      const entryName = entry === binEntry ? "bin" : "dist";
+      const configDir = join(root!, "config", `encoded-${entryName}`);
+      const env = makeEnv(configDir);
+
+      const set = runCli(["template", "registry", "set", url], work, env, entry);
+      expectStatus(set, 0);
+      const setOutput = `${set.stdout}\n${set.stderr}`;
+      expect(setOutput, `${entryName} set output`).toContain("access%5Ftoken=***");
+      expect(setOutput, `${entryName} set output`).toContain("***");
+      expect(setOutput, `${entryName} set output`).not.toContain("EncodedSample");
+
+      const config = JSON.parse(readFileSync(join(configDir, "config.json"), "utf8")) as {
+        registry: { url?: string };
+      };
+      expect(config.registry.url).toBe(url);
+
+      const sync = runCli(["template", "registry", "sync"], work, env, entry);
+      expectStatus(sync, 1);
+      const syncOutput = `${sync.stdout}\n${sync.stderr}`;
+      expect(syncOutput, `${entryName} sync output`).toContain("access%5Ftoken=***");
+      expect(syncOutput, `${entryName} sync output`).toContain("***");
+      expect(syncOutput, `${entryName} sync output`).not.toContain("EncodedSample");
+    }
+  }, 30000);
 });

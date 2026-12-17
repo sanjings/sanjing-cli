@@ -84,12 +84,25 @@ const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi;
 /** 参数值以 `&` / `#` / 空白 / 双引号 / `<` / `>` 为界；`(`、`)`、`'` 等按值内容继续遮盖。 */
 const QUERY_PARAM_RE = /([?&])([^=&#\s"'<>]+)=([^&#\s"<>]+)/g;
 
+/**
+ * 参数名按 URL 语义解码后再归一化匹配：`%5F` / `%2D` 等编码与 `+`（表单空格）
+ * 都先还原；非法百分号编码不能抛异常，退回原始名字继续匹配。输出中的参数名保持原样。
+ */
+function normalizeQueryParamName(rawName: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawName.replace(/\+/g, " "));
+  } catch {
+    decoded = rawName.replace(/\+/g, " ");
+  }
+  return decoded.toLowerCase().replace(/[-_]/g, "");
+}
+
 /** 只遮盖敏感查询参数的值，其余查询参数原样保留。 */
 function redactUrlQueryParams(text: string): string {
-  return text.replace(QUERY_PARAM_RE, (match: string, prefix: string, rawName: string) => {
-    const normalized = rawName.toLowerCase().replace(/[-_]/g, "");
-    return SENSITIVE_QUERY_PARAMS.has(normalized) ? `${prefix}${rawName}=***` : match;
-  });
+  return text.replace(QUERY_PARAM_RE, (match: string, prefix: string, rawName: string) =>
+    SENSITIVE_QUERY_PARAMS.has(normalizeQueryParamName(rawName)) ? `${prefix}${rawName}=***` : match,
+  );
 }
 
 /**
