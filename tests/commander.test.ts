@@ -16,13 +16,86 @@ describe("parseCli", () => {
     await expect(parseCli()).resolves.toEqual({ type: "list" });
   });
 
+  it("parses doctor", async () => {
+    process.argv = ["node", "s-cli", "doctor"];
+    await expect(parseCli()).resolves.toEqual({ type: "doctor" });
+  });
+
   it("parses init with flags", async () => {
     process.argv = ["node", "s-cli", "init", "my-app", "-f", "-t", "uni-ts"];
     await expect(parseCli()).resolves.toEqual({
       type: "init",
       projectName: "my-app",
-      options: { force: true, template: "uni-ts" },
+      options: { force: true, template: "uni-ts", cloneWithGit: false, skipGitInit: false },
     });
+  });
+
+  it("parses init without a project name and lets the interaction fill it in", async () => {
+    process.argv = ["node", "s-cli", "init", "--git", "--install"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "init",
+      options: { cloneWithGit: true, skipGitInit: false, install: true },
+    });
+  });
+
+  it("parses --no-git as the skip-git-init state", async () => {
+    process.argv = ["node", "s-cli", "init", "my-app", "--no-git"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "init",
+      projectName: "my-app",
+      options: { cloneWithGit: false, skipGitInit: true },
+    });
+  });
+
+  it("keeps --git and --no-git independent when both are passed", async () => {
+    process.argv = ["node", "s-cli", "init", "my-app", "--git", "--no-git"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "init",
+      projectName: "my-app",
+      options: { cloneWithGit: true, skipGitInit: true },
+    });
+  });
+
+  it("parses template list", async () => {
+    process.argv = ["node", "s-cli", "template", "list"];
+    await expect(parseCli()).resolves.toEqual({ type: "template-list" });
+  });
+
+  it("parses template add with description and comma-separated tags", async () => {
+    process.argv = [
+      "node",
+      "s-cli",
+      "template",
+      "add",
+      "team-tpl",
+      "github:acme/team-tpl#v2",
+      "--description",
+      "Team template",
+      "--tags",
+      "vue, admin",
+    ];
+    await expect(parseCli()).resolves.toEqual({
+      type: "template-add",
+      name: "team-tpl",
+      source: "github:acme/team-tpl#v2",
+      options: { description: "Team template", tags: ["vue", "admin"] },
+    });
+  });
+
+  it("parses template remove", async () => {
+    process.argv = ["node", "s-cli", "template", "remove", "team-tpl"];
+    await expect(parseCli()).resolves.toEqual({ type: "template-remove", name: "team-tpl" });
+  });
+
+  it("parses registry subcommands", async () => {
+    process.argv = ["node", "s-cli", "template", "registry", "set", "https://example.com/templates.json"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "registry-set",
+      url: "https://example.com/templates.json",
+    });
+
+    process.argv = ["node", "s-cli", "template", "registry", "sync"];
+    await expect(parseCli()).resolves.toEqual({ type: "registry-sync" });
   });
 
   it("throws when no command provided", async () => {

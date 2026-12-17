@@ -1,26 +1,53 @@
 /**
  * Commander 配置：定义子命令、全局选项，以及把 argv 解析成程序内部用的 CliAction。
  *
- * 这里刻意不用「单一命令 + 大量 optional」，而是 `list` / `init` 两个子命令，
+ * 这里刻意不用「单一命令 + 大量 optional」，而是按子命令拆分，
  * 这样 help 文案更清晰，也方便以后加 `doctor`、`upgrade` 之类子命令。
+ *
+ * `template` 是一组子命令（list / add / remove / registry ...），
+ * 解析结果统一收敛到 CliAction，真正的 IO 在 template-commands.ts 里做。
  */
 import chalk from "chalk";
 import { Command } from "commander";
 
 import { CLI_BIN_NAME, VERSION } from "./config.js";
+import { redactSecrets } from "./utils/auth.js";
 
 /** `init` 子命令上挂载的 flag；commander 解析后会注入 action 的第二个参数 */
 export interface InitOptions {
   force?: boolean;
   template?: string;
+  /** `--git`：模板改走 `git clone --depth=1`。 */
+  cloneWithGit?: boolean;
+  /** `--no-git`：创建后跳过 `git init`。 */
+  skipGitInit?: boolean;
+  /** `--install`：创建后用项目自身的包管理器安装依赖。 */
+  install?: boolean;
+}
+
+/** `template add` 的可选项 */
+export interface TemplateAddOptions {
+  description?: string;
+  tags?: string[];
 }
 
 /**
- * 解析结果：只有两种意图。
- * - list：只读展示，不碰文件系统。
+ * 解析结果：只表达用户意图，不做任何文件系统或网络操作。
+ * - list / template-list：只读展示模板清单。
  * - init：要在 cwd 下建目录、下载模板。
+ * - template-* / registry-*：维护本机配置与远端清单缓存。
  */
-export type CliAction = { type: "list" } | { type: "init"; projectName: string; options: InitOptions };
+export type CliAction =
+  | { type: "list" }
+  | { type: "doctor" }
+  | { type: "init"; projectName?: string; options: InitOptions }
+  | { type: "template-list" }
+  | { type: "template-add"; name: string; source: string; options: TemplateAddOptions }
+  | { type: "template-remove"; name: string }
+  | { type: "registry-set"; url: string }
+  | { type: "registry-show" }
+  | { type: "registry-reset" }
+  | { type: "registry-sync" };
 
 /**
  * 把 process.argv 转成 CliAction。
@@ -44,38 +71,139 @@ export async function parseCli(): Promise<CliAction> {
       console.log(`\r\nRun ${chalk.cyan(`${CLI_BIN_NAME} <command> --help`)} for detailed usage of given command\r\n`);
     });
 
+  /** 子命令的 help / 参数错误也统一走脱敏输出，避免用户误传带凭据的 URL 被原样打印。 */
+  program.configureOutput({
+    writeOut: (str) => process.stdout.write(redactSecrets(str)),
+    writeErr: (str) => process.stderr.write(redactSecrets(str)),
+  });
+
   program.on("command:*", (operands: string[]) => {
-    console.error(chalk.red(`Invalid command: ${operands.join(" ") || "<unknown>"}`));
+    console.error(chalk.red(redactSecrets(`Invalid command: ${operands.join(" ") || "<unknown>"}`)));
     console.log(`See ${chalk.cyan(`${CLI_BIN_NAME} --help`)} for available commands.`);
     process.exitCode = 1;
   });
 
   program
     .command("list")
-    .description("list built-in templates")
+    .description("list all available templates")
     .action(() => {
       action = { type: "list" };
     });
 
   program
-    .command("init <project-name>")
+    .command("doctor")
+    .description("check Node.js, package managers, git, config and template registry")
+    .action(() => {
+      action = { type: "doctor" };
+    });
+
+  program
+    .command("init [project-name]")
     .description("create a new project")
     .option("-f, --force", "overwrite target directory if it exists")
-    .option("-t, --template <spec>", "built-in id, owner/repo[#ref], provider:src, or local path")
-    .action((projectName: string, opts: InitOptions) => {
-      if (!projectName?.trim()) {
-        console.error(chalk.red("Error: project name is required"));
+    .option("-t, --template <spec>", "template name, owner/repo[#ref], provider:src, or local path")
+    .option("--git", "clone the template with git instead of downloading a tarball")
+    .option("--no-git", "skip git init in the new project")
+    .option("--install", "install dependencies after creating the project")
+    .action((projectName: string | undefined, opts: InitOptions) => {
+      /**
+       * commander 把 `--no-git` 也解析进 `git` 字段，两个 flag 无法各自表达；
+       * 这里按原始 argv 判定，允许 `--git --no-git`（克隆后不重新初始化）同时出现。
+       */
+      const argv = process.argv.slice(2);
+      action = {
+        type: "init",
+        projectName: projectName?.trim() || undefined,
+        options: {
+          force: opts.force,
+          template: opts.template,
+          cloneWithGit: argv.includes("--git"),
+          skipGitInit: argv.includes("--no-git"),
+          install: opts.install,
+        },
+      };
+    });
+
+  const templateCommand = program
+    .command("template")
+    .description("manage templates and the remote template registry")
+    .action(() => {
+      templateCommand.outputHelp();
+    });
+
+  templateCommand
+    .command("list")
+    .description("list templates with their source (local / registry / built-in)")
+    .action(() => {
+      action = { type: "template-list" };
+    });
+
+  templateCommand
+    .command("add <name> <source>")
+    .description("add or update a local template")
+    .option("-d, --description <text>", "template description")
+    .option("-T, --tags <tags>", "comma-separated tags, e.g. vue,admin")
+    .action((name: string, source: string, opts: { description?: string; tags?: string }) => {
+      const trimmedName = name?.trim();
+      const trimmedSource = source?.trim();
+      if (!trimmedName || !trimmedSource) {
+        console.error(chalk.red("Error: template name and source are required"));
         process.exitCode = 1;
         return;
       }
       action = {
-        type: "init",
-        projectName: projectName.trim(),
-        options: {
-          force: opts.force,
-          template: opts.template,
-        },
+        type: "template-add",
+        name: trimmedName,
+        source: trimmedSource,
+        options: { description: opts.description?.trim(), tags: parseTags(opts.tags) },
       };
+    });
+
+  templateCommand
+    .command("remove <name>")
+    .description("remove a local template")
+    .action((name: string) => {
+      if (!name?.trim()) {
+        console.error(chalk.red("Error: template name is required"));
+        process.exitCode = 1;
+        return;
+      }
+      action = { type: "template-remove", name: name.trim() };
+    });
+
+  const registryCommand = templateCommand
+    .command("registry")
+    .description("manage the remote template registry JSON")
+    .action(() => {
+      registryCommand.outputHelp();
+    });
+
+  registryCommand
+    .command("set <url>")
+    .description("set the remote registry URL")
+    .action((url: string) => {
+      action = { type: "registry-set", url: url.trim() };
+    });
+
+  registryCommand
+    .command("show")
+    .description("show the registry URL and cache status")
+    .action(() => {
+      action = { type: "registry-show" };
+    });
+
+  registryCommand
+    .command("reset")
+    .description("clear the registry URL and cached templates")
+    .action(() => {
+      action = { type: "registry-reset" };
+    });
+
+  registryCommand
+    .command("sync")
+    .description("download the registry JSON and refresh the local cache")
+    .action(() => {
+      action = { type: "registry-sync" };
     });
 
   const argv = process.argv.slice(2);
@@ -95,4 +223,14 @@ export async function parseCli(): Promise<CliAction> {
   }
 
   return action;
+}
+
+/** `--tags a,b` → `["a", "b"]`；空串或全空项视为没传。 */
+function parseTags(raw?: string): string[] | undefined {
+  if (!raw) return undefined;
+  const tags = raw
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  return tags.length ? tags : undefined;
 }
