@@ -6,6 +6,7 @@
  */
 import chalk from "chalk";
 
+import { redactSecrets } from "./utils/auth.js";
 import type { CatalogTemplate, TemplateOrigin } from "./utils/catalog.js";
 
 const ORIGIN_LABELS: Record<TemplateOrigin, string> = {
@@ -25,10 +26,10 @@ export function printTemplateCatalog(templates: CatalogTemplate[], title = "Avai
   }
 
   for (const item of templates) {
-    const origin = chalk.gray(`(${ORIGIN_LABELS[item.origin]}: ${item.source})`);
-    const tags = item.tags?.length ? chalk.magenta(` [${item.tags.join(", ")}]`) : "";
-    const description = item.description ? chalk.gray(` — ${item.description}`) : "";
-    console.log(`  ${chalk.green(item.name)}  ${origin}${tags}${description}`);
+    const origin = chalk.gray(`(${ORIGIN_LABELS[item.origin]}: ${redactSecrets(item.source)})`);
+    const tags = item.tags?.length ? chalk.magenta(` [${redactSecrets(item.tags.join(", "))}]`) : "";
+    const description = item.description ? chalk.gray(` — ${redactSecrets(item.description)}`) : "";
+    console.log(`  ${chalk.green(redactSecrets(item.name))}  ${origin}${tags}${description}`);
   }
 
   console.log();

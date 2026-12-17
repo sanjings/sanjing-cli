@@ -9,6 +9,7 @@ import chalk from "chalk";
 import symbol from "log-symbols";
 
 import { parseCli } from "./commander.js";
+import { redactSecrets } from "./utils/auth.js";
 
 /**
  * 全局安装时提示升级；isGlobal 避免在本地开发仓库里误提示。
@@ -64,7 +65,7 @@ export async function init(): Promise<void> {
       if (message === "No command provided" || message === "Invalid command" || message === "User cancelled") {
         return;
       }
-      console.error(chalk.red(`\n${symbol.error} ${message}`));
+      console.error(chalk.red(`\n${symbol.error} ${redactSecrets(message)}`));
     }
     process.exit(1);
   }

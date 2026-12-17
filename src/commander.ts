@@ -11,6 +11,7 @@ import chalk from "chalk";
 import { Command } from "commander";
 
 import { CLI_BIN_NAME, VERSION } from "./config.js";
+import { redactSecrets } from "./utils/auth.js";
 
 /** `init` 子命令上挂载的 flag；commander 解析后会注入 action 的第二个参数 */
 export interface InitOptions {
@@ -70,8 +71,14 @@ export async function parseCli(): Promise<CliAction> {
       console.log(`\r\nRun ${chalk.cyan(`${CLI_BIN_NAME} <command> --help`)} for detailed usage of given command\r\n`);
     });
 
+  /** 子命令的 help / 参数错误也统一走脱敏输出，避免用户误传带凭据的 URL 被原样打印。 */
+  program.configureOutput({
+    writeOut: (str) => process.stdout.write(redactSecrets(str)),
+    writeErr: (str) => process.stderr.write(redactSecrets(str)),
+  });
+
   program.on("command:*", (operands: string[]) => {
-    console.error(chalk.red(`Invalid command: ${operands.join(" ") || "<unknown>"}`));
+    console.error(chalk.red(redactSecrets(`Invalid command: ${operands.join(" ") || "<unknown>"}`)));
     console.log(`See ${chalk.cyan(`${CLI_BIN_NAME} --help`)} for available commands.`);
     process.exitCode = 1;
   });

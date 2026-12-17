@@ -13,18 +13,16 @@ import chalk from "chalk";
 
 import type { CliAction, TemplateAddOptions } from "./commander.js";
 import { printTemplateCatalog } from "./list.js";
+import { redactSecrets } from "./utils/auth.js";
 import { loadCatalog, printWarnings } from "./utils/catalog.js";
 import { loadRegistryTemplates, readRegistryCache, resolveRegistryUrl } from "./utils/registry.js";
 import { parseTemplateEntry } from "./utils/template-schema.js";
-import {
-  getRegistryCachePath,
-  readUserConfig,
-  REGISTRY_ENV,
-  writeUserConfig,
-} from "./utils/user-config.js";
+import { getRegistryCachePath, readUserConfig, REGISTRY_ENV, writeUserConfig } from "./utils/user-config.js";
 
 /** index.ts 在非 init / doctor 分支统一调它，避免入口里堆一堆动态 import。 */
-export async function runTemplateAction(action: Exclude<CliAction, { type: "init" } | { type: "doctor" }>): Promise<void> {
+export async function runTemplateAction(
+  action: Exclude<CliAction, { type: "init" } | { type: "doctor" }>,
+): Promise<void> {
   switch (action.type) {
     case "list":
     case "template-list":
@@ -64,13 +62,13 @@ export function addTemplate(name: string, source: string, options: TemplateAddOp
   if (existingIndex >= 0) {
     config.templates[existingIndex] = entry;
     writeUserConfig(config);
-    console.log(chalk.green(`Updated template ${entry.name} (${entry.source}).`));
+    console.log(chalk.green(redactSecrets(`Updated template ${entry.name} (${entry.source}).`)));
     return;
   }
 
   config.templates.push(entry);
   writeUserConfig(config);
-  console.log(chalk.green(`Added template ${entry.name} (${entry.source}).`));
+  console.log(chalk.green(redactSecrets(`Added template ${entry.name} (${entry.source}).`)));
 }
 
 export function removeTemplate(name: string): void {
@@ -78,12 +76,12 @@ export function removeTemplate(name: string): void {
   const remaining = config.templates.filter((item) => item.name !== name);
 
   if (remaining.length === config.templates.length) {
-    throw new Error(`Template not found in local config: ${name}`);
+    throw new Error(redactSecrets(`Template not found in local config: ${name}`));
   }
 
   config.templates = remaining;
   writeUserConfig(config);
-  console.log(chalk.green(`Removed template ${name}.`));
+  console.log(chalk.green(redactSecrets(`Removed template ${name}.`)));
 }
 
 export function setRegistry(url: string): void {
@@ -91,7 +89,7 @@ export function setRegistry(url: string): void {
   const config = readUserConfig();
   config.registry.url = normalized;
   writeUserConfig(config);
-  console.log(chalk.green(`Registry URL set to ${normalized}.`));
+  console.log(chalk.green(redactSecrets(`Registry URL set to ${normalized}.`)));
 }
 
 export function showRegistry(): void {
@@ -99,20 +97,22 @@ export function showRegistry(): void {
   const effective = resolveRegistryUrl();
 
   console.log(chalk.cyan("Template registry:\n"));
-  console.log(`  URL:   ${effective ? chalk.green(effective) : chalk.gray("(not configured)")}`);
+  console.log(`  URL:   ${effective ? chalk.green(redactSecrets(effective)) : chalk.gray("(not configured)")}`);
 
   if (process.env[REGISTRY_ENV]?.trim()) {
     console.log(chalk.gray(`  Note:  ${REGISTRY_ENV} is set and overrides the config file.`));
   }
   if (config.registry.url && effective !== config.registry.url) {
-    console.log(chalk.gray(`  File:  ${config.registry.url}`));
+    console.log(chalk.gray(`  File:  ${redactSecrets(config.registry.url)}`));
   }
 
   const cache = readRegistryCache();
   if (cache) {
     console.log(`  Cache: ${cache.templates.length} template(s), fetched at ${cache.fetchedAt}`);
     if (effective && cache.url !== effective) {
-      console.log(chalk.gray(`         cached from ${cache.url} (ignored until it matches the current URL)`));
+      console.log(
+        chalk.gray(`         cached from ${redactSecrets(cache.url)} (ignored until it matches the current URL)`),
+      );
     }
   } else {
     console.log(`  Cache: ${chalk.gray("(empty)")}`);
@@ -137,10 +137,10 @@ export async function syncRegistry(): Promise<void> {
 
   const result = await loadRegistryTemplates({ refresh: true });
   if (result.error) {
-    throw new Error(`Failed to sync template registry ${url}: ${result.error}`);
+    throw new Error(redactSecrets(`Failed to sync template registry ${url}: ${result.error}`));
   }
 
-  console.log(chalk.green(`Synced ${result.templates.length} template(s) from ${url}.`));
+  console.log(chalk.green(redactSecrets(`Synced ${result.templates.length} template(s) from ${url}.`)));
 }
 
 /** 只接受 http(s)：`file:`、`ftp:` 之类既不安全也没意义，早点拒绝比后面拉取失败清楚。 */
@@ -154,11 +154,11 @@ function normalizeRegistryUrl(url: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid registry URL: ${trimmed}`);
+    throw new Error(redactSecrets(`Invalid registry URL: ${trimmed}`));
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Invalid registry URL: ${trimmed} (expected http:// or https://)`);
+    throw new Error(redactSecrets(`Invalid registry URL: ${trimmed} (expected http:// or https://)`));
   }
 
   return trimmed;

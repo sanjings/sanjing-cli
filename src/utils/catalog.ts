@@ -8,6 +8,7 @@
 import chalk from "chalk";
 
 import { DEFAULT_TEMPLATES, type BuiltinTemplate } from "../templates.js";
+import { redactSecrets } from "./auth.js";
 import { loadRegistryTemplates } from "./registry.js";
 import type { TemplateEntry } from "./template-schema.js";
 import { readUserConfig } from "./user-config.js";
@@ -89,7 +90,7 @@ export async function loadCatalog(options: LoadCatalogOptions = {}): Promise<Loa
   try {
     local = readUserConfig(env).templates;
   } catch (error) {
-    warnings.push(`Could not read local template config: ${describeError(error)}`);
+    warnings.push(redactSecrets(`Could not read local template config: ${describeError(error)}`, [], env));
   }
 
   const registry = await loadRegistryTemplates({
@@ -101,7 +102,9 @@ export async function loadCatalog(options: LoadCatalogOptions = {}): Promise<Loa
 
   if (registry.error) {
     const fallback = registry.from === "cache" ? "using the cached registry" : "using built-in templates only";
-    warnings.push(`Could not load template registry ${registry.url}: ${registry.error}; ${fallback}.`);
+    warnings.push(
+      redactSecrets(`Could not load template registry ${registry.url}: ${registry.error}; ${fallback}.`, [], env),
+    );
   }
 
   return { templates: buildCatalog({ local, registry: registry.templates }), warnings };
@@ -109,7 +112,7 @@ export async function loadCatalog(options: LoadCatalogOptions = {}): Promise<Loa
 
 export function printWarnings(warnings: string[]): void {
   for (const warning of warnings) {
-    console.log(chalk.yellow(`! ${warning}`));
+    console.log(chalk.yellow(`! ${redactSecrets(warning)}`));
   }
 }
 

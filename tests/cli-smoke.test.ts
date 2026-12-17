@@ -275,4 +275,71 @@ describe("compiled CLI subprocess smoke", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
   });
+
+  it("redacts URL credentials and env tokens in template, registry, and list output through both entries", () => {
+    const work = join(root!, "work");
+    mkdirSync(work);
+    const configDir = join(root!, "config");
+    const token = "fixtureToken";
+    const password = "fixturePass";
+    const url = `http://qa:${password}@127.0.0.1:1/catalog?access_token=${token}`;
+    const env = makeEnv(configDir, { GITHUB_TOKEN: token });
+
+    for (const entry of [binEntry, distEntry]) {
+      // 每个入口用独立配置目录，避免前一个入口生成的本地模板影响后一个入口的断言
+      const entryConfigDir = join(configDir, entry === binEntry ? "bin" : "dist");
+      const entryEnv = { ...env, SANJING_CLI_CONFIG_DIR: entryConfigDir };
+
+      const outputs: Array<{ label: string; result: CliResult; expectedStatus: number }> = [];
+
+      const added = runCli(
+        ["template", "add", "demo", url, "--description", `Uses ${token} internally`],
+        work,
+        entryEnv,
+        entry,
+      );
+      expectStatus(added, 0);
+      outputs.push({ label: "template add", result: added, expectedStatus: 0 });
+
+      const list = runCli(["list"], work, entryEnv, entry);
+      expectStatus(list, 0);
+      outputs.push({ label: "list", result: list, expectedStatus: 0 });
+
+      const templateList = runCli(["template", "list"], work, entryEnv, entry);
+      expectStatus(templateList, 0);
+      outputs.push({ label: "template list", result: templateList, expectedStatus: 0 });
+
+      const set = runCli(["template", "registry", "set", url], work, entryEnv, entry);
+      expectStatus(set, 0);
+      outputs.push({ label: "template registry set", result: set, expectedStatus: 0 });
+
+      const show = runCli(["template", "registry", "show"], work, entryEnv, entry);
+      expectStatus(show, 0);
+      outputs.push({ label: "template registry show", result: show, expectedStatus: 0 });
+
+      const listWithRegistry = runCli(["list"], work, entryEnv, entry);
+      expectStatus(listWithRegistry, 0);
+      outputs.push({ label: "list with registry", result: listWithRegistry, expectedStatus: 0 });
+
+      const templateListWithRegistry = runCli(["template", "list"], work, entryEnv, entry);
+      expectStatus(templateListWithRegistry, 0);
+      outputs.push({ label: "template list with registry", result: templateListWithRegistry, expectedStatus: 0 });
+
+      const sync = runCli(["template", "registry", "sync"], work, entryEnv, entry);
+      expectStatus(sync, 1);
+      outputs.push({ label: "template registry sync (failed)", result: sync, expectedStatus: 1 });
+
+      for (const { label, result, expectedStatus } of outputs) {
+        const combined = `${result.stdout}\n${result.stderr}`;
+        expect(result.status, `${entry} ${label} exit code`).toBe(expectedStatus);
+        expect(combined, `${entry} ${label} leaks password`).not.toContain(password);
+        expect(combined, `${entry} ${label} leaks token`).not.toContain(token);
+        expect(combined, `${entry} ${label} masks URL credentials`).toContain("***@127.0.0.1:1");
+      }
+      expect(added.stdout, "template add masks credentials").toContain("http://***@127.0.0.1:1");
+      expect(`${sync.stdout}\n${sync.stderr}`, "sync failure explains the registry").toContain(
+        "Failed to sync template registry",
+      );
+    }
+  }, 30000);
 });

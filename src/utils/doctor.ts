@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import chalk from "chalk";
 
 import { CLI_BIN_NAME } from "../config.js";
-import { redactSecrets } from "./auth.js";
+import { collectEnvSecrets, redactSecrets } from "./auth.js";
 import { fetchRegistryTemplates, inspectRegistryCache, resolveRegistryUrl } from "./registry.js";
 import type { TemplateEntry } from "./template-schema.js";
 import { getConfigPath, getRegistryCachePath, readUserConfig } from "./user-config.js";
@@ -76,10 +76,8 @@ export interface DoctorProbes {
 export const MIN_NODE_VERSION = "20.0.0";
 const MIN_NODE_MAJOR = 20;
 
-const AUTH_ENV_KEYS = ["GIGET_AUTH", "GITHUB_TOKEN", "GITLAB_TOKEN"] as const;
-
 export async function runDoctorChecks(probes: DoctorProbes): Promise<DoctorReport> {
-  const secrets = collectSecrets(probes.env);
+  const secrets = collectEnvSecrets(probes.env ?? {});
   const checks: DoctorCheck[] = [
     checkNode(probes.nodeVersion),
     checkPackageManagers(probes.packageManagers),
@@ -410,16 +408,6 @@ function parseMajor(version: string): number | undefined {
   const major = version.trim().replace(/^v/i, "").split(".")[0] ?? "";
   if (!/^\d+$/.test(major)) return undefined;
   return Number(major);
-}
-
-function collectSecrets(env: NodeJS.ProcessEnv | undefined): string[] {
-  if (!env) return [];
-  const secrets: string[] = [];
-  for (const key of AUTH_ENV_KEYS) {
-    const value = env[key]?.trim();
-    if (value) secrets.push(value);
-  }
-  return secrets;
 }
 
 function describeError(error: unknown): string {

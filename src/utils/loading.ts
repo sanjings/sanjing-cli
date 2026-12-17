@@ -7,6 +7,8 @@
 import chalk from "chalk";
 import ora, { type Ora } from "ora";
 
+import { redactSecrets } from "./auth.js";
+
 type AsyncFn<T extends unknown[] = unknown[], R = unknown> = (...args: T) => Promise<R>;
 
 export async function loadingFn<T extends unknown[] = unknown[], R = unknown>(
@@ -23,7 +25,7 @@ export async function loadingFn<T extends unknown[] = unknown[], R = unknown>(
     return result;
   } catch (error) {
     spinner.fail();
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorMessage = redactSecrets(error instanceof Error ? error.message : String(error));
     console.log(`${chalk.red("Failed:")} ${errorMessage}`);
     throw error;
   }

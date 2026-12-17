@@ -263,14 +263,14 @@ function assertValidPackageName(name: string): boolean {
 
   if (validForNewPackages) {
     if (warnings?.length) {
-      console.log(chalk.yellow(`Package name warnings: ${warnings.join(", ")}`));
+      console.log(chalk.yellow(redactSecrets(`Package name warnings: ${warnings.join(", ")}`)));
     }
     return true;
   }
 
-  console.error(chalk.red(`Invalid npm package name: ${name}`));
+  console.error(chalk.red(redactSecrets(`Invalid npm package name: ${name}`)));
   if (errors?.length) {
-    console.error(chalk.red(errors.join("\n")));
+    console.error(chalk.red(redactSecrets(errors.join("\n"))));
   }
   return false;
 }
@@ -282,7 +282,7 @@ function assertValidPackageName(name: string): boolean {
 export async function copyLocalTemplate(src: string, dest: string): Promise<void> {
   const st = await stat(src);
   if (!st.isDirectory()) {
-    throw new Error(`Local template is not a directory: ${src}`);
+    throw new Error(redactSecrets(`Local template is not a directory: ${src}`));
   }
   await cp(src, dest, {
     recursive: true,
@@ -319,7 +319,7 @@ function runInstall(projectRoot: string): boolean {
   });
 
   if (result.error) {
-    throw new Error(`Failed to run ${command}: ${result.error.message}`);
+    throw new Error(redactSecrets(`Failed to run ${command}: ${result.error.message}`));
   }
   if (result.status !== 0) {
     throw new Error(`${command} exited with code ${String(result.status)}`);

@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { redactSecrets } from "./auth.js";
 import { parseRegistryDocument, type TemplateEntry } from "./template-schema.js";
 import { getRegistryCachePath, readUserConfig, REGISTRY_ENV } from "./user-config.js";
 
@@ -98,7 +99,7 @@ export async function fetchRegistryTemplates(
 
   if (!response.ok) {
     const statusText = response.statusText ? ` ${response.statusText}` : "";
-    throw new Error(`HTTP ${response.status}${statusText}`);
+    throw new Error(redactSecrets(`HTTP ${response.status}${statusText}`));
   }
 
   return parseRegistryDocument(await response.json());
@@ -122,7 +123,9 @@ export async function loadRegistryTemplates(options: LoadRegistryOptions = {}): 
   const usableCache = cache && cache.url === url ? cache : undefined;
 
   if (!options.refresh) {
-    return usableCache ? { url, templates: usableCache.templates, from: "cache" } : { url, templates: [], from: "none" };
+    return usableCache
+      ? { url, templates: usableCache.templates, from: "cache" }
+      : { url, templates: [], from: "none" };
   }
 
   try {
@@ -134,7 +137,7 @@ export async function loadRegistryTemplates(options: LoadRegistryOptions = {}): 
       url,
       templates: usableCache?.templates ?? [],
       from: usableCache ? "cache" : "none",
-      error: describeError(error),
+      error: redactSecrets(describeError(error), [], env),
     };
   }
 }

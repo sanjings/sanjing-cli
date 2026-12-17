@@ -38,19 +38,67 @@ export function resolveTemplateAuth(source: string, env: NodeJS.ProcessEnv = pro
   return {};
 }
 
+/** 环境变量里可能携带 Token 的常见名字；`GIGET_AUTH` 是显式覆盖项，其余按后缀识别同类变量。 */
+const SECRET_ENV_NAME = /^(?:GIGET_AUTH|(?:[A-Z0-9]+_)*(?:TOKEN|PASSWORD|PASSWD|SECRET|API_KEY))$/i;
+
+/** 收集当前环境中已知的 Token/凭据值，供统一脱敏复用（doctor 等自定义 env 也可显式传入）。 */
+export function collectEnvSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
+  const secrets: string[] = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string" || !SECRET_ENV_NAME.test(key)) continue;
+    const trimmed = value.trim();
+    if (trimmed) secrets.push(trimmed);
+  }
+  return secrets;
+}
+
+/** URL 里常见的敏感查询参数名（含 access_token、private_token、key、secret、password 等）。 */
+const SENSITIVE_QUERY_PARAMS = [
+  "access_token",
+  "token",
+  "private_token",
+  "refresh_token",
+  "id_token",
+  "key",
+  "api_key",
+  "apikey",
+  "secret",
+  "client_secret",
+  "password",
+  "passwd",
+  "pwd",
+  "auth",
+  "authorization",
+  "credential",
+  "credentials",
+  "signature",
+  "sig",
+];
+
+const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
+const SENSITIVE_QUERY_RE = new RegExp(`([?&](?:${SENSITIVE_QUERY_PARAMS.join("|")})=)[^&#\\s"'<>)]+`, "gi");
+
 /**
- * 脱敏：先按已知 Token 值精确替换，再兜底处理 URL 里内嵌的账号密码
- * （`https://x-access-token:ghp_xxx@github.com/...` 这类最常见）。
+ * 统一脱敏：任何要打印到终端 / CI 日志 / 错误消息的文本都应经过这里。
+ *
+ * 依次处理三类敏感信息：
+ * 1. 当前环境变量中的已知 Token/凭据值（以及调用方显式传入的 secrets）；
+ * 2. URL 内嵌用户信息（`https://user:pass@host` → `https://***@host`）；
+ * 3. 敏感查询参数值（`?access_token=xxx` → `?access_token=***`）。
  */
-export function redactSecrets(text: string, secrets: Array<string | undefined> = []): string {
+export function redactSecrets(
+  text: string,
+  secrets: Array<string | undefined> = [],
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   let result = text;
 
-  for (const secret of secrets) {
+  for (const secret of [...collectEnvSecrets(env), ...secrets]) {
     if (!secret) continue;
     result = result.split(secret).join("***");
   }
 
-  return result.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/gi, "$1***@");
+  return result.replace(URL_USERINFO_RE, "$1***@").replace(SENSITIVE_QUERY_RE, "$1***");
 }
 
 function readEnv(env: NodeJS.ProcessEnv, key: AuthSource): string | undefined {

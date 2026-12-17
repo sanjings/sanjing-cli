@@ -8,6 +8,7 @@
  */
 import { confirm, isCancel, select, text } from "@clack/prompts";
 
+import { redactSecrets } from "./utils/auth.js";
 import type { CatalogTemplate } from "./utils/catalog.js";
 
 /**
@@ -54,8 +55,8 @@ export async function templatePrompt(templates: CatalogTemplate[]): Promise<stri
     message: "Choose a template:",
     options: templates.map((template) => ({
       value: template.name,
-      label: `${template.name} (${formatOrigin(template.origin)})`,
-      hint: template.description,
+      label: `${redactSecrets(template.name)} (${redactSecrets(formatOrigin(template.origin))})`,
+      hint: template.description ? redactSecrets(template.description) : undefined,
     })),
   });
 

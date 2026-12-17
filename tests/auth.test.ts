@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { redactSecrets, resolveTemplateAuth } from "../src/utils/auth.js";
+import { collectEnvSecrets, redactSecrets, resolveTemplateAuth } from "../src/utils/auth.js";
 
 describe("resolveTemplateAuth", () => {
   it("prefers GIGET_AUTH over platform tokens", () => {
@@ -63,5 +63,46 @@ describe("redactSecrets", () => {
   it("leaves ordinary messages untouched", () => {
     const text = "git clone failed for https://github.com/acme/tpl.git: repository not found";
     expect(redactSecrets(text)).toBe(text);
+  });
+
+  it("masks user info and sensitive query params in URLs", () => {
+    const text =
+      "GET http://qa:fixturePass@127.0.0.1:1/catalog?access_token=abc123&private_token=glpat-1&key=keyval&secret=s3cr3t&password=pw&page=2";
+    expect(redactSecrets(text, [], {})).toBe(
+      "GET http://***@127.0.0.1:1/catalog?access_token=***&private_token=***&key=***&secret=***&password=***&page=2",
+    );
+  });
+
+  it("masks known token values from the environment", () => {
+    const env = {
+      GIGET_AUTH: "giget-token-value",
+      GITHUB_TOKEN: "fixtureToken",
+      GITLAB_TOKEN: "glpat-fixture",
+      NPM_TOKEN: "npm-secret-123",
+      CORP_PASSWORD: "corp-pass-456",
+      PATH: "/usr/bin",
+    };
+    expect(collectEnvSecrets(env)).toEqual(
+      expect.arrayContaining(["giget-token-value", "fixtureToken", "glpat-fixture", "npm-secret-123", "corp-pass-456"]),
+    );
+    expect(collectEnvSecrets(env)).not.toContain("/usr/bin");
+
+    const text = "auth giget-token-value/fixtureToken/glpat-fixture/npm-secret-123/corp-pass-456";
+    expect(redactSecrets(text, [], env)).toBe("auth ***/***/***/***/***");
+  });
+
+  it("uses process env when no env is supplied", () => {
+    const previous = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = "process-token-fixture";
+    try {
+      expect(collectEnvSecrets()).toContain("process-token-fixture");
+      expect(redactSecrets("failed with process-token-fixture")).toBe("failed with ***");
+    } finally {
+      if (previous === undefined) {
+        delete process.env.GITHUB_TOKEN;
+      } else {
+        process.env.GITHUB_TOKEN = previous;
+      }
+    }
   });
 });
