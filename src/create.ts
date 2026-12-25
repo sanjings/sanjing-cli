@@ -24,7 +24,7 @@ import validateNpmPackageName from "validate-npm-package-name";
 import type { InitOptions } from "./commander.js";
 import { CLI_BIN_NAME } from "./config.js";
 import { overwritePrompt, projectNamePrompt, templatePrompt } from "./prompt.js";
-import { redactSecrets, resolveTemplateAuth } from "./utils/auth.js";
+import { collectEnvSecrets, redactSecrets, resolveTemplateAuth } from "./utils/auth.js";
 import type { CatalogTemplate } from "./utils/catalog.js";
 import { loadCatalog, printWarnings } from "./utils/catalog.js";
 import { cloneTemplateToDir, removeGitMetadata } from "./utils/git-clone.js";
@@ -80,9 +80,11 @@ export async function createProject(projectName: string | undefined, options: In
      * 多等一次网络只会拖慢 `init`。要看远端清单可以先 `s-cli template list`。
      * 交互式选择则刷新一次，让远端清单里的模板出现在列表里。
      */
-    const loaded = await loadCatalog({ refreshRegistry: !options.template });
+    const loaded = await loadCatalog({ refreshRegistry: options.dryRun ? false : !options.template });
     catalog = loaded.templates;
-    printWarnings(loaded.warnings);
+    if (!options.dryRun) {
+      printWarnings(loaded.warnings);
+    }
 
     templateInput = options.template?.trim() ?? (await templatePrompt(catalog));
   } catch (error) {
@@ -100,6 +102,7 @@ export async function createProject(projectName: string | undefined, options: In
     if (resolved.kind !== "remote") {
       throw new Error("--ref can only be used with remote templates");
     }
+    validateRef(options.ref);
     const base = resolved.source.replace(/#[^#]*$/, "");
     resolved = { ...resolved, source: `${base}#${options.ref}` };
   }
@@ -114,7 +117,7 @@ export async function createProject(projectName: string | undefined, options: In
         const stats = statSync(targetDir);
         overwriteStatus = stats.isDirectory() ? "target exists (directory)" : "target exists (not a directory)";
       } catch (error) {
-        overwriteStatus = `target exists (cannot stat: ${redactSecrets(describeError(error))})`;
+        overwriteStatus = `target exists (cannot stat: ${redactSecrets(describeError(error), collectEnvSecrets(process.env), process.env)})`;
       }
     }
 
@@ -128,14 +131,15 @@ export async function createProject(projectName: string | undefined, options: In
     const plan = {
       dryRun: true,
       projectName: resolvedName,
+      catalogSource: "local config + cached registry + built-in templates (no network refresh in dry-run)",
       templateInput,
       resolvedTemplate: {
         kind: resolved.kind,
-        source: redactSecrets(resolved.kind === "remote" ? resolved.source : resolved.absolutePath),
+        source: redactSecrets(resolved.kind === "remote" ? resolved.source : resolved.absolutePath, collectEnvSecrets(process.env), process.env),
         protocol: resolved.kind === "remote" ? resolved.protocol : undefined,
       },
-      targetDir: redactSecrets(targetDir),
-      overwriteStatus: redactSecrets(overwriteStatus),
+      targetDir: redactSecrets(targetDir, collectEnvSecrets(process.env), process.env),
+      overwriteStatus: redactSecrets(overwriteStatus, collectEnvSecrets(process.env), process.env),
       force: options.force === true,
       downloadChannel: useGitChannel ? "git" : "giget",
       packageManager,
@@ -145,11 +149,12 @@ export async function createProject(projectName: string | undefined, options: In
       console.log(JSON.stringify(plan, null, 2));
     } else {
       console.log(chalk.cyan("Dry run (no files will be created):"));
-      console.log(`  Project name:     ${chalk.green(redactSecrets(resolvedName))}`);
-      console.log(`  Template input:   ${redactSecrets(templateInput)}`);
-      console.log(`  Resolved source:  ${redactSecrets(resolved.kind === "remote" ? resolved.source : resolved.absolutePath)}`);
-      console.log(`  Target directory: ${redactSecrets(targetDir)}`);
-      console.log(`  Overwrite status: ${redactSecrets(overwriteStatus)}`);
+      console.log(`  Catalog source:  local config + cached registry + built-in (no network refresh)`);
+      console.log(`  Project name:     ${chalk.green(redactSecrets(resolvedName, collectEnvSecrets(process.env), process.env))}`);
+      console.log(`  Template input:   ${redactSecrets(templateInput, collectEnvSecrets(process.env), process.env)}`);
+      console.log(`  Resolved source:  ${redactSecrets(resolved.kind === "remote" ? resolved.source : resolved.absolutePath, collectEnvSecrets(process.env), process.env)}`);
+      console.log(`  Target directory: ${redactSecrets(targetDir, collectEnvSecrets(process.env), process.env)}`);
+      console.log(`  Overwrite status: ${redactSecrets(overwriteStatus, collectEnvSecrets(process.env), process.env)}`);
       console.log(`  Download channel: ${useGitChannel ? "git" : "giget"}`);
       console.log(`  Package manager:  ${packageManager}`);
     }
@@ -257,7 +262,7 @@ async function fetchIntoStaging(resolved: ResolvedTemplate, stagingDir: string, 
     );
   } catch (error) {
     /** giget 的报错可能带请求 URL，统一按 Token 值脱敏后再抛。 */
-    throw new Error(redactSecrets(describeError(error), [auth.token]));
+    throw new Error(redactSecrets(describeError(error), [auth.token, ...collectEnvSecrets(process.env)], process.env));
   }
 }
 
@@ -314,6 +319,25 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 校验 `--ref`，避免空白/控制字符/#/?/前导 `-` 等造成参数注入或歧义。 */
+function validateRef(ref: string): void {
+  if (!ref || ref !== ref.trim()) {
+    throw new Error("--ref must not be empty or contain leading/trailing whitespace");
+  }
+  if (/[\s]/.test(ref)) {
+    throw new Error("--ref must not contain whitespace");
+  }
+  if (Array.from(ref).some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) {
+    throw new Error("--ref must not contain control characters");
+  }
+  if (ref.includes("#") || ref.includes("?")) {
+    throw new Error("--ref must not contain '#' or '?'");
+  }
+  if (ref.startsWith("-")) {
+    throw new Error("--ref must not start with '-'");
+  }
+}
+
 /**
  * 用 npm 的包名规则校验目录名（同时也会变成 package.json 里的 `"name"`）。
  * warnings（老包名兼容提示）只提示，不算失败。
@@ -323,14 +347,14 @@ function assertValidPackageName(name: string): boolean {
 
   if (validForNewPackages) {
     if (warnings?.length) {
-      console.log(chalk.yellow(redactSecrets(`Package name warnings: ${warnings.join(", ")}`)));
+      console.log(chalk.yellow(redactSecrets(`Package name warnings: ${warnings.join(", ")}`, collectEnvSecrets(process.env), process.env)));
     }
     return true;
   }
 
-  console.error(chalk.red(redactSecrets(`Invalid npm package name: ${name}`)));
+  console.error(chalk.red(redactSecrets(`Invalid npm package name: ${name}`, collectEnvSecrets(process.env), process.env)));
   if (errors?.length) {
-    console.error(chalk.red(redactSecrets(errors.join("\n"))));
+    console.error(chalk.red(redactSecrets(errors.join("\n"), collectEnvSecrets(process.env), process.env)));
   }
   return false;
 }
@@ -342,7 +366,7 @@ function assertValidPackageName(name: string): boolean {
 export async function copyLocalTemplate(src: string, dest: string): Promise<void> {
   const st = await stat(src);
   if (!st.isDirectory()) {
-    throw new Error(redactSecrets(`Local template is not a directory: ${src}`));
+    throw new Error(redactSecrets(`Local template is not a directory: ${src}`, collectEnvSecrets(process.env), process.env));
   }
   await cp(src, dest, {
     recursive: true,
@@ -379,7 +403,7 @@ function runInstall(projectRoot: string): boolean {
   });
 
   if (result.error) {
-    throw new Error(redactSecrets(`Failed to run ${command}: ${result.error.message}`));
+    throw new Error(redactSecrets(`Failed to run ${command}: ${result.error.message}`, collectEnvSecrets(process.env), process.env));
   }
   if (result.status !== 0) {
     throw new Error(`${command} exited with code ${String(result.status)}`);

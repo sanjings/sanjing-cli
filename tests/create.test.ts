@@ -172,6 +172,25 @@ describe("createProject overwrite safety", () => {
     expect(stagingLeftovers(root!)).toEqual([]);
   });
 
+  it("rejects --ref on local templates", async () => {
+    const tpl = createLocalTemplate(root!);
+    await expect(createProject("ref-app", { force: true, template: tpl, ref: "v2" })).rejects.toThrow(/--ref can only be used with remote templates/);
+  });
+
+  it("rejects illegal --ref values", async () => {
+    await expect(createProject("ref-app", { force: true, template: "github:acme/tpl", ref: "-x" })).rejects.toThrow(/must not start with/);
+    await expect(createProject("ref-app", { force: true, template: "github:acme/tpl", ref: "a b" })).rejects.toThrow(/whitespace/);
+    await expect(createProject("ref-app", { force: true, template: "github:acme/tpl", ref: "a#b" })).rejects.toThrow(/must not contain/);
+  });
+
+  it("overrides #ref with --ref in dry-run output", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await createProject("ref-app", { force: true, template: "github:acme/tpl#v1", ref: "v2", dryRun: true });
+    const output = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(output).toContain("github:acme/tpl#v2");
+    logSpy.mockRestore();
+  });
+
   it("skips git init with --no-git", async () => {
     const tpl = createLocalTemplate(root!);
 

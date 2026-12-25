@@ -383,6 +383,50 @@ describe("compiled CLI subprocess smoke", () => {
     }
   }, 30000);
 
+  it("init --dry-run writes nothing and emits a parseable JSON plan through both entries", () => {
+    const tpl = createSmokeTemplate(root!);
+    const work = join(root!, "dry-work");
+    mkdirSync(work);
+    for (const entry of [binEntry, distEntry]) {
+      const env = makeEnv(join(root!, "config", entry === binEntry ? "bin-dry" : "dist-dry"));
+      const result = runCli(["init", "dry-app", "--template", tpl, "--dry-run", "--json", "--no-git"], work, env, entry);
+      expectStatus(result, 0);
+      const plan = JSON.parse(result.stdout) as { dryRun: boolean; downloadChannel: string; targetDir: string };
+      expect(plan.dryRun).toBe(true);
+      expect(plan.downloadChannel).toBe("giget");
+      expect(existsSync(join(work, "dry-app"))).toBe(false);
+    }
+  });
+
+  it("list --json and doctor --json produce pure parseable JSON through both entries", () => {
+    const work = join(root!, "json-work");
+    mkdirSync(work);
+    for (const entry of [binEntry, distEntry]) {
+      const env = makeEnv(join(root!, "config", entry === binEntry ? "bin-json" : "dist-json"));
+      const list = runCli(["list", "--json"], work, env, entry);
+      expectStatus(list, 0);
+      const templates = JSON.parse(list.stdout) as unknown[];
+      expect(Array.isArray(templates)).toBe(true);
+
+      const doctor = runCli(["doctor", "--json"], work, env, entry);
+      expectStatus(doctor, 0);
+      const report = JSON.parse(doctor.stdout) as { ok: boolean; checks: unknown[] };
+      expect(typeof report.ok).toBe("boolean");
+      expect(Array.isArray(report.checks)).toBe(true);
+    }
+  });
+
+  it("template check reports failure with non-zero exit through both entries", () => {
+    const work = join(root!, "check-work");
+    mkdirSync(work);
+    for (const entry of [binEntry, distEntry]) {
+      const env = makeEnv(join(root!, "config", entry === binEntry ? "bin-check" : "dist-check"));
+      const result = runCli(["template", "check", join(root!, "missing-template")], work, env, entry);
+      expect(result.status).toBe(1);
+      expect(`${result.stdout}\n${result.stderr}`).toContain("FAIL");
+    }
+  });
+
   it("redacts percent-encoded query parameter names through both entries and keeps the raw config URL", () => {
     const work = join(root!, "work");
     mkdirSync(work);
