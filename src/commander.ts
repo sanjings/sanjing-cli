@@ -23,6 +23,12 @@ export interface InitOptions {
   skipGitInit?: boolean;
   /** `--install`：创建后用项目自身的包管理器安装依赖。 */
   install?: boolean;
+  /** `--dry-run`：只输出执行计划，不下载、不落盘。 */
+  dryRun?: boolean;
+  /** `--ref`：显式指定模板分支/标签，覆盖模板源里自带的 `#ref`。 */
+  ref?: string;
+  /** `--json`：以 JSON 输出（dry-run 等场景）。 */
+  json?: boolean;
 }
 
 /** `template add` 的可选项 */
@@ -38,10 +44,11 @@ export interface TemplateAddOptions {
  * - template-* / registry-*：维护本机配置与远端清单缓存。
  */
 export type CliAction =
-  | { type: "list" }
-  | { type: "doctor" }
+  | { type: "list"; json?: boolean }
+  | { type: "doctor"; json?: boolean }
   | { type: "init"; projectName?: string; options: InitOptions }
-  | { type: "template-list" }
+  | { type: "template-list"; json?: boolean }
+  | { type: "template-check"; name?: string; json?: boolean }
   | { type: "template-add"; name: string; source: string; options: TemplateAddOptions }
   | { type: "template-remove"; name: string }
   | { type: "registry-set"; url: string }
@@ -86,15 +93,17 @@ export async function parseCli(): Promise<CliAction> {
   program
     .command("list")
     .description("list all available templates")
-    .action(() => {
-      action = { type: "list" };
+    .option("--json", "output templates as JSON")
+    .action((opts: { json?: boolean }) => {
+      action = { type: "list", json: opts.json };
     });
 
   program
     .command("doctor")
     .description("check Node.js, package managers, git, config and template registry")
-    .action(() => {
-      action = { type: "doctor" };
+    .option("--json", "output doctor report as JSON")
+    .action((opts: { json?: boolean }) => {
+      action = { type: "doctor", json: opts.json };
     });
 
   program
@@ -105,6 +114,9 @@ export async function parseCli(): Promise<CliAction> {
     .option("--git", "clone the template with git instead of downloading a tarball")
     .option("--no-git", "skip git init in the new project")
     .option("--install", "install dependencies after creating the project")
+    .option("--dry-run", "print the execution plan without downloading or writing files")
+    .option("--ref <ref>", "override the template branch or tag")
+    .option("--json", "output the execution plan as JSON (with --dry-run)")
     .action((projectName: string | undefined, opts: InitOptions) => {
       /**
        * commander 把 `--no-git` 也解析进 `git` 字段，两个 flag 无法各自表达；
@@ -120,6 +132,9 @@ export async function parseCli(): Promise<CliAction> {
           cloneWithGit: argv.includes("--git"),
           skipGitInit: argv.includes("--no-git"),
           install: opts.install,
+          dryRun: opts.dryRun,
+          ref: opts.ref?.trim() || undefined,
+          json: opts.json,
         },
       };
     });
@@ -134,8 +149,17 @@ export async function parseCli(): Promise<CliAction> {
   templateCommand
     .command("list")
     .description("list templates with their source (local / registry / built-in)")
-    .action(() => {
-      action = { type: "template-list" };
+    .option("--json", "output templates as JSON")
+    .action((opts: { json?: boolean }) => {
+      action = { type: "template-list", json: opts.json };
+    });
+
+  templateCommand
+    .command("check [name]")
+    .description("check a template source, local template directory, or the whole registry")
+    .option("--json", "output check results as JSON")
+    .action((name: string | undefined, opts: { json?: boolean }) => {
+      action = { type: "template-check", name: name?.trim() || undefined, json: opts.json };
     });
 
   templateCommand

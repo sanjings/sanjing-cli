@@ -29,7 +29,7 @@ import type { CatalogTemplate } from "./utils/catalog.js";
 import { loadCatalog, printWarnings } from "./utils/catalog.js";
 import { cloneTemplateToDir, removeGitMetadata } from "./utils/git-clone.js";
 import { loadingFn } from "./utils/loading.js";
-import { formatInstallCommand, formatScriptCommand, installArgs, resolveProjectStartHint } from "./utils/pm.js";
+import { detectPackageManager, formatInstallCommand, formatScriptCommand, installArgs, resolveProjectStartHint } from "./utils/pm.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import { renderTemplatePlaceholders } from "./utils/render.js";
 import { SKIP_DIR_NAMES } from "./utils/skip-names.js";
@@ -63,7 +63,7 @@ export async function createProject(projectName: string | undefined, options: In
       throw new Error(`Target path ${targetDir} exists but is not a directory`);
     }
 
-    if (!options.force) {
+    if (!options.force && !options.dryRun) {
       const ok = await overwritePrompt();
       if (!ok) {
         console.log(chalk.yellow("\nOperation cancelled."));
@@ -93,8 +93,68 @@ export async function createProject(projectName: string | undefined, options: In
     throw error;
   }
 
-  const resolved = resolveTemplateSpec(templateInput, process.cwd(), catalog);
+  let resolved = resolveTemplateSpec(templateInput, process.cwd(), catalog);
+
+  /** `--ref` 显式覆盖模板源中自带的 `#ref`，保持与 `owner/repo#tag` 写法兼容。 */
+  if (options.ref) {
+    if (resolved.kind !== "remote") {
+      throw new Error("--ref can only be used with remote templates");
+    }
+    const base = resolved.source.replace(/#[^#]*$/, "");
+    resolved = { ...resolved, source: `${base}#${options.ref}` };
+  }
+
   const useGitChannel = resolved.kind === "remote" && (options.cloneWithGit === true || resolved.protocol === "git");
+
+  if (options.dryRun) {
+    const targetExists = existsSync(targetDir);
+    let overwriteStatus = "target does not exist";
+    if (targetExists) {
+      try {
+        const stats = statSync(targetDir);
+        overwriteStatus = stats.isDirectory() ? "target exists (directory)" : "target exists (not a directory)";
+      } catch (error) {
+        overwriteStatus = `target exists (cannot stat: ${redactSecrets(describeError(error))})`;
+      }
+    }
+
+    let packageManager: string;
+    if (resolved.kind === "local") {
+      packageManager = resolveProjectStartHint(resolved.absolutePath).packageManager;
+    } else {
+      packageManager = detectPackageManager(process.env);
+    }
+
+    const plan = {
+      dryRun: true,
+      projectName: resolvedName,
+      templateInput,
+      resolvedTemplate: {
+        kind: resolved.kind,
+        source: redactSecrets(resolved.kind === "remote" ? resolved.source : resolved.absolutePath),
+        protocol: resolved.kind === "remote" ? resolved.protocol : undefined,
+      },
+      targetDir: redactSecrets(targetDir),
+      overwriteStatus: redactSecrets(overwriteStatus),
+      force: options.force === true,
+      downloadChannel: useGitChannel ? "git" : "giget",
+      packageManager,
+    };
+
+    if (options.json) {
+      console.log(JSON.stringify(plan, null, 2));
+    } else {
+      console.log(chalk.cyan("Dry run (no files will be created):"));
+      console.log(`  Project name:     ${chalk.green(redactSecrets(resolvedName))}`);
+      console.log(`  Template input:   ${redactSecrets(templateInput)}`);
+      console.log(`  Resolved source:  ${redactSecrets(resolved.kind === "remote" ? resolved.source : resolved.absolutePath)}`);
+      console.log(`  Target directory: ${redactSecrets(targetDir)}`);
+      console.log(`  Overwrite status: ${redactSecrets(overwriteStatus)}`);
+      console.log(`  Download channel: ${useGitChannel ? "git" : "giget"}`);
+      console.log(`  Package manager:  ${packageManager}`);
+    }
+    return;
+  }
 
   /**
    * 临时目录放在目标同级目录下：与目标同一个文件系统，替换时 rename 才能原子完成
