@@ -164,6 +164,14 @@ describe("createProject overwrite safety", () => {
     expect(stagingLeftovers(root!)).toEqual([]);
   });
 
+  it("does not write anything in dry-run mode", async () => {
+    const tpl = createLocalTemplate(root!);
+    await createProject("dry-run-app", { force: true, template: tpl, dryRun: true });
+
+    expect(existsSync(join(root!, "dry-run-app"))).toBe(false);
+    expect(stagingLeftovers(root!)).toEqual([]);
+  });
+
   it("skips git init with --no-git", async () => {
     const tpl = createLocalTemplate(root!);
 
