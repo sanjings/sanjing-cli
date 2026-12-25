@@ -50,7 +50,7 @@ export async function init(): Promise<void> {
 
     if (action.type === "doctor") {
       const { runDoctorCommand } = await import("./doctor-command.js");
-      const report = await runDoctorCommand();
+      const report = await runDoctorCommand(undefined, action.json === true);
       if (!report.ok) {
         process.exitCode = 1;
       }

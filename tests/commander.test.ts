@@ -103,6 +103,31 @@ describe("parseCli", () => {
     await expect(parseCli()).rejects.toThrow("No command provided");
   });
 
+  it("parses init dry-run, ref, and json flags", async () => {
+    process.argv = ["node", "s-cli", "init", "my-app", "--dry-run", "--ref", "v2", "--json"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "init",
+      projectName: "my-app",
+      options: { cloneWithGit: false, skipGitInit: false, dryRun: true, ref: "v2", json: true },
+    });
+  });
+
+  it("parses list and doctor json flags", async () => {
+    process.argv = ["node", "s-cli", "list", "--json"];
+    await expect(parseCli()).resolves.toEqual({ type: "list", json: true });
+
+    process.argv = ["node", "s-cli", "doctor", "--json"];
+    await expect(parseCli()).resolves.toEqual({ type: "doctor", json: true });
+  });
+
+  it("parses template list json and template check", async () => {
+    process.argv = ["node", "s-cli", "template", "list", "--json"];
+    await expect(parseCli()).resolves.toEqual({ type: "template-list", json: true });
+
+    process.argv = ["node", "s-cli", "template", "check", "local-tpl", "--json"];
+    await expect(parseCli()).resolves.toEqual({ type: "template-check", name: "local-tpl", json: true });
+  });
+
   it("throws Invalid command for unknown subcommand", async () => {
     process.argv = ["node", "s-cli", "nope"];
     await expect(parseCli()).rejects.toThrow("Invalid command");
