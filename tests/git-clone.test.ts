@@ -52,10 +52,11 @@ describe("toGitCloneTarget", () => {
 });
 
 describe("buildCloneArgs", () => {
-  it("always clones shallow and adds --branch for a ref", () => {
+  it("always clones shallow, adds --branch for a ref, and terminates options with --", () => {
     expect(buildCloneArgs({ url: "https://github.com/acme/tpl.git" }, "/tmp/dest")).toEqual([
       "clone",
       "--depth=1",
+      "--",
       "https://github.com/acme/tpl.git",
       "/tmp/dest",
     ]);
@@ -65,6 +66,7 @@ describe("buildCloneArgs", () => {
       "--depth=1",
       "--branch",
       "v2",
+      "--",
       "https://github.com/acme/tpl.git",
       "/tmp/dest",
     ]);
