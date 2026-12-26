@@ -1,107 +1,92 @@
-/**
- * 本机用户配置：跨平台配置目录 + `config.json` 读写。
- *
- * 目录优先级：
- * 1. `SANJING_CLI_CONFIG_DIR`（单测用它隔离，避免污染真实用户目录）；
- * 2. Windows：`%APPDATA%/sanjing-cli`；
- * 3. 其它系统：`~/.sanjing-cli`。
- *
- * 配置里目前只有两块：`registry.url`（远端清单地址）与 `templates`（本地自定义模板）。
- * 读文件时做的是「严格但面向用户」的校验：JSON 坏在哪就报哪，不静默吞掉。
- */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
-import { parseTemplateList, type TemplateEntry } from "./template-schema.js";
+import { describeError, isPlainObject, writeFileAtomicSync } from "./shared.js";
 
-/** 配置目录覆盖变量；单测通过它把读写都挪到临时目录。 */
 export const CONFIG_DIR_ENV = "SANJING_CLI_CONFIG_DIR";
-
-/** 远端清单地址的直接覆盖变量，优先级高于配置文件里的 `registry.url`。 */
 export const REGISTRY_ENV = "SANJING_CLI_REGISTRY";
-
+export interface TemplateEntry {
+  name: string;
+  source: string;
+  description?: string;
+  tags?: string[];
+  protocol?: string;
+}
 export interface UserConfig {
   registry: { url?: string };
   templates: TemplateEntry[];
 }
-
+const reqStr = (v: unknown, w: string): string => {
+  if (typeof v !== "string" || !v.trim()) throw new Error(`${w}: expected a non-empty string`);
+  return v.trim();
+};
+const optStr = (v: unknown, w: string): string | undefined => {
+  if (v == null) return undefined;
+  if (typeof v !== "string") throw new Error(`${w}: expected a string`);
+  return v.trim() || undefined;
+};
+export function parseTemplateEntry(raw: unknown, w: string): TemplateEntry {
+  if (!isPlainObject(raw)) throw new Error(`${w}: expected an object`);
+  const e: TemplateEntry = { name: reqStr(raw.name, `${w}.name`), source: reqStr(raw.source, `${w}.source`) };
+  const desc = optStr(raw.description, `${w}.description`);
+  const proto = optStr(raw.protocol, `${w}.protocol`);
+  if (desc) e.description = desc;
+  if (proto) e.protocol = proto;
+  if (raw.tags != null) {
+    if (!Array.isArray(raw.tags)) throw new Error(`${w}.tags: expected an array of strings`);
+    const tags = raw.tags.map((item, i) => reqStr(item, `${w}.tags[${String(i)}]`));
+    if (tags.length) e.tags = tags;
+  }
+  return e;
+}
+export function parseTemplateList(raw: unknown, w: string): TemplateEntry[] {
+  if (!Array.isArray(raw)) throw new Error(`${w}: expected an array of templates`);
+  const seen = new Set<string>();
+  return raw.map((item, i) => {
+    const e = parseTemplateEntry(item, `${w}[${String(i)}]`);
+    if (seen.has(e.name)) throw new Error(`${w}: duplicate template name "${e.name}"`);
+    seen.add(e.name);
+    return e;
+  });
+}
+export const parseRegistryDocument = (raw: unknown): TemplateEntry[] => {
+  if (Array.isArray(raw)) return parseTemplateList(raw, "registry");
+  if (isPlainObject(raw) && raw.templates !== undefined) return parseTemplateList(raw.templates, "registry: templates");
+  throw new Error('registry: expected an object with a "templates" array, or a bare array');
+};
 export function getConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env[CONFIG_DIR_ENV]?.trim();
   if (override) return override;
-
-  if (process.platform === "win32") {
-    const appData = env.APPDATA?.trim();
-    if (appData) return join(appData, "sanjing-cli");
-  }
-
+  if (process.platform === "win32" && env.APPDATA?.trim()) return join(env.APPDATA.trim(), "sanjing-cli");
   return join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".sanjing-cli");
 }
-
-export function getConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(getConfigDir(env), "config.json");
-}
-
-export function getRegistryCachePath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(getConfigDir(env), "registry-cache.json");
-}
-
-export function createDefaultConfig(): UserConfig {
-  return { registry: {}, templates: [] };
-}
-
-/**
- * 读配置。文件不存在视为「还没配置过」，返回空配置；
- * 文件存在但内容不合法则抛错（模板增删改会直接暴露给用户）。
- */
+export const getConfigPath = (env: NodeJS.ProcessEnv = process.env): string => join(getConfigDir(env), "config.json");
+export const getRegistryCachePath = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(getConfigDir(env), "registry-cache.json");
+export const createDefaultConfig = (): UserConfig => ({ registry: {}, templates: [] });
+export const writeUserConfig = (config: UserConfig, env: NodeJS.ProcessEnv = process.env): void =>
+  writeFileAtomicSync(getConfigPath(env), `${JSON.stringify(config, null, 2)}\n`);
 export function readUserConfig(env: NodeJS.ProcessEnv = process.env): UserConfig {
   const path = getConfigPath(env);
   if (!existsSync(path)) return createDefaultConfig();
-
-  const text = readFileSync(path, "utf8");
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid config file ${path}: ${detail}`);
+    return parseUserConfig(JSON.parse(readFileSync(path, "utf8")), `config file ${path}`);
+  } catch (e) {
+    const msg = describeError(e);
+    throw msg.includes(`config file ${path}`) ? e : new Error(`Invalid config file ${path}: ${msg}`);
   }
-
-  return parseUserConfig(parsed, `config file ${path}`);
 }
-
-export function writeUserConfig(config: UserConfig, env: NodeJS.ProcessEnv = process.env): void {
-  const path = getConfigPath(env);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-}
-
-/** 校验配置对象形状；`label` 用于错误信息定位（文件路径或单测里的别名）。 */
 export function parseUserConfig(raw: unknown, label = "config"): UserConfig {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    throw new Error(`Invalid ${label}: expected a JSON object`);
-  }
-
-  const record = raw as Record<string, unknown>;
-  const config = createDefaultConfig();
-
-  if (record.registry !== undefined) {
-    if (typeof record.registry !== "object" || record.registry === null || Array.isArray(record.registry)) {
-      throw new Error(`Invalid ${label}: "registry" must be an object`);
-    }
-    const url = (record.registry as Record<string, unknown>).url;
-    if (url !== undefined) {
-      if (typeof url !== "string") {
-        throw new Error(`Invalid ${label}: "registry.url" must be a string`);
-      }
-      const trimmed = url.trim();
-      if (trimmed) config.registry.url = trimmed;
+  if (!isPlainObject(raw)) throw new Error(`Invalid ${label}: expected a JSON object`);
+  const cfg = createDefaultConfig();
+  if (raw.registry !== undefined) {
+    if (!isPlainObject(raw.registry)) throw new Error(`Invalid ${label}: "registry" must be an object`);
+    if (raw.registry.url !== undefined) {
+      if (typeof raw.registry.url !== "string") throw new Error(`Invalid ${label}: "registry.url" must be a string`);
+      if (raw.registry.url.trim()) cfg.registry.url = raw.registry.url.trim();
     }
   }
-
-  if (record.templates !== undefined) {
-    config.templates = parseTemplateList(record.templates, `${label}: templates`);
-  }
-
-  return config;
+  if (raw.templates !== undefined) cfg.templates = parseTemplateList(raw.templates, `${label}: templates`);
+  return cfg;
 }

@@ -389,7 +389,12 @@ describe("compiled CLI subprocess smoke", () => {
     mkdirSync(work);
     for (const entry of [binEntry, distEntry]) {
       const env = makeEnv(join(root!, "config", entry === binEntry ? "bin-dry" : "dist-dry"));
-      const result = runCli(["init", "dry-app", "--template", tpl, "--dry-run", "--json", "--no-git"], work, env, entry);
+      const result = runCli(
+        ["init", "dry-app", "--template", tpl, "--dry-run", "--json", "--no-git"],
+        work,
+        env,
+        entry,
+      );
       expectStatus(result, 0);
       const plan = JSON.parse(result.stdout) as { dryRun: boolean; downloadChannel: string; targetDir: string };
       expect(plan.dryRun).toBe(true);
@@ -457,4 +462,28 @@ describe("compiled CLI subprocess smoke", () => {
       expect(syncOutput, `${entryName} sync output`).not.toContain("EncodedSample");
     }
   }, 30000);
+
+  it("rejects excess positional args in init and template remove without mutating files or config", () => {
+    const tpl = createSmokeTemplate(root!);
+    const work = join(root!, "excess-work");
+    const target = join(work, "target");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "keep.txt"), "precious", "utf8");
+    const configDir = join(root!, "excess-config");
+    const env = makeEnv(configDir);
+
+    const initRes = runCli(["init", "target", "extra", "-t", tpl, "--force", "--no-git"], work, env);
+    expectStatus(initRes, 1);
+    expect(initRes.stderr).toContain("too many arguments");
+    expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("precious");
+    expect(existsSync(join(target, "package.json"))).toBe(false);
+
+    expectStatus(runCli(["template", "add", "a", tpl], work, env), 0);
+    const removeRes = runCli(["template", "remove", "a", "b"], work, env);
+    expectStatus(removeRes, 1);
+    expect(removeRes.stderr).toContain("too many arguments");
+    const listRes = runCli(["template", "list", "--json"], work, env);
+    expectStatus(listRes, 0);
+    expect(listRes.stdout).toContain('"name": "a"');
+  });
 });

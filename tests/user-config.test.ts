@@ -1,15 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  getConfigDir,
-  getConfigPath,
-  readUserConfig,
-  writeUserConfig,
-} from "../src/utils/user-config.js";
+import { getConfigDir, getConfigPath, readUserConfig, writeUserConfig } from "../src/utils/user-config.js";
 
 describe("user config", () => {
   let dir: string | undefined;
@@ -71,5 +66,19 @@ describe("user config", () => {
     const env = makeEnv();
     writeFileSync(join(dir!, "config.json"), JSON.stringify({ registry: { url: 42 } }), "utf8");
     expect(() => readUserConfig(env)).toThrow(/registry\.url/);
+  });
+
+  it.skipIf(process.platform === "win32")("preserves existing config.json permissions on atomic writes", () => {
+    const env = makeEnv();
+    const configPath = getConfigPath(env);
+    writeUserConfig({ registry: {}, templates: [] }, env);
+    chmodSync(configPath, 0o600);
+
+    writeUserConfig({ registry: { url: "https://example.com/t.json" }, templates: [] }, env);
+    expect(statSync(configPath).mode & 0o777).toBe(0o600);
+
+    chmodSync(configPath, 0o664);
+    writeUserConfig({ registry: {}, templates: [{ name: "a", source: "github:o/r" }] }, env);
+    expect(statSync(configPath).mode & 0o777).toBe(0o664);
   });
 });

@@ -133,4 +133,26 @@ describe("parseCli", () => {
     await expect(parseCli()).rejects.toThrow("Invalid command");
     expect(process.exitCode).toBe(1);
   });
+
+  it("rejects excess positional arguments across all subcommands", async () => {
+    const cases: string[][] = [
+      ["init", "target", "extra", "-t", "./fixture", "--force", "--no-git"],
+      ["list", "extra"],
+      ["doctor", "extra"],
+      ["template", "list", "extra"],
+      ["template", "check", "a", "b"],
+      ["template", "add", "a", "github:org/repo", "extra"],
+      ["template", "remove", "a", "b"],
+      ["template", "registry", "set", "https://a.example/t.json", "extra"],
+      ["template", "registry", "show", "extra"],
+      ["template", "registry", "reset", "extra"],
+      ["template", "registry", "sync", "extra"],
+    ];
+    for (const args of cases) {
+      process.exitCode = 0;
+      process.argv = ["node", "s-cli", ...args];
+      await expect(parseCli(), args.join(" ")).rejects.toThrow("Invalid command");
+      expect(process.exitCode, args.join(" ")).toBe(1);
+    }
+  });
 });
