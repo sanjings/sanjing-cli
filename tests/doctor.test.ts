@@ -45,18 +45,18 @@ describe("runDoctorChecks", () => {
     expect(getCheck(report, "registry").detail).toContain("using built-in templates");
   });
 
-  it("fails on Node.js versions below 20 and on unparsable versions", async () => {
-    const old = await runDoctorChecks(makeProbes({ nodeVersion: "18.19.0" }));
+  it("fails on Node.js versions below 22 and on unparsable versions", async () => {
+    const old = await runDoctorChecks(makeProbes({ nodeVersion: "20.0.0" }));
     expect(old.ok).toBe(false);
     const oldCheck = getCheck(old, "node");
     expect(oldCheck.status).toBe("fail");
-    expect(oldCheck.detail).toContain("below the required >=20.0.0");
+    expect(oldCheck.detail).toContain("below the required >=22.0.0");
     expect(oldCheck.suggestion).toContain("Upgrade Node.js");
 
     const broken = await runDoctorChecks(makeProbes({ nodeVersion: "not-a-version" }));
     expect(getCheck(broken, "node").status).toBe("fail");
 
-    const exact = await runDoctorChecks(makeProbes({ nodeVersion: "20.0.0" }));
+    const exact = await runDoctorChecks(makeProbes({ nodeVersion: "22.0.0" }));
     expect(getCheck(exact, "node").status).toBe("pass");
 
     const withPrefix = await runDoctorChecks(makeProbes({ nodeVersion: "v22.1.0" }));

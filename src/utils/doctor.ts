@@ -73,8 +73,8 @@ export interface DoctorProbes {
 }
 
 /** Node.js 最低版本要求，与 package.json 的 engines 保持一致。 */
-export const MIN_NODE_VERSION = "20.0.0";
-const MIN_NODE_MAJOR = 20;
+export const MIN_NODE_VERSION = "22.0.0";
+const MIN_NODE_MAJOR = 22;
 
 export async function runDoctorChecks(probes: DoctorProbes): Promise<DoctorReport> {
   const secrets = collectEnvSecrets(probes.env ?? {});
