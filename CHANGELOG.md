@@ -5,10 +5,26 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）；**1.2.0**（2026-12-17）尚未发布到 npm。
+npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）；**1.2.0**（2026-12-17）与 **1.3.0**（2026-12-25）尚未发布到 npm。
 这两次发布都没有对应的 git tag，文末链接指向当时的提交。日期取 npm 发布日。
 
 ## [Unreleased]
+
+## [1.3.0] - 2026-12-25
+
+1.3.0 尚未发布到 npm（npm 上仍是 **1.1.0**），也未打 git tag；文末比较链接指向 PR #18 的合并提交 [`863e6af`](https://github.com/sanjings/sanjing-cli/commit/863e6af55c29fd8f36becfa87bcf45a3e77e775d)。
+
+### Added
+
+- `init --dry-run`：仅输出执行计划（目录名校验、模板解析结果、目标目录与覆盖状态、下载通道、包管理器），不联网刷新模板清单、不下载模板、不写入目标目录，可配合 `--json` 输出计划 JSON（[#18](https://github.com/sanjings/sanjing-cli/pull/18)）。
+- `list`、`template list`、`doctor` 支持 `--json`：输出结构稳定并统一脱敏的 JSON；`list` / `template list` 在 `--json` 下将警告写到 stderr，保证 stdout 可直接解析（[#18](https://github.com/sanjings/sanjing-cli/pull/18)）。
+- 新增 `template check [name]`：指定名称时检查本地模板目录（目录是否存在、`package.json` 是否为合法对象）或远端模板来源能否解析；省略名称时检查本机自定义模板与远端清单连通性；支持 `--json`，存在 FAIL 项时退出码非 0（[#18](https://github.com/sanjings/sanjing-cli/pull/18)）。
+- `init` 新增 `--ref <ref>`：仅用于远端模板，显式覆盖模板源里自带的 `#ref`；校验并拒绝空白、控制字符、`#`、`?` 以及以 `-` 开头的非法值（[#18](https://github.com/sanjings/sanjing-cli/pull/18)）。
+- 补充 `init --dry-run`、`--json` 输出、`template check` 与 `--ref` 的单元测试及双入口 CLI 子进程冒烟测试（[#18](https://github.com/sanjings/sanjing-cli/pull/18)）。
+
+### Changed
+
+- 统一脱敏调用参数：模板与 registry 命令输出、`list` / `template list` 的 JSON 与警告、`doctor --json`、`init` 的 dry-run 计划、包名校验提示与拉取报错，均同时传入 `collectEnvSecrets(process.env)` 与环境变量做脱敏，避免环境 Token 出现在终端输出中（[#18](https://github.com/sanjings/sanjing-cli/pull/18)）。
 
 ## [1.2.0] - 2026-12-17
 
@@ -79,7 +95,8 @@ npm 记录的 `gitHead` 是 [`188643b`](https://github.com/sanjings/sanjing-cli/
 - 声明运行要求为 Node.js 18 及以上。
 - 项目名若包含 `<>:"/\|?*` 或控制字符，则拒绝创建。
 
-[Unreleased]: https://github.com/sanjings/sanjing-cli/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/sanjings/sanjing-cli/compare/863e6af55c29fd8f36becfa87bcf45a3e77e775d...HEAD
+[1.3.0]: https://github.com/sanjings/sanjing-cli/compare/v1.2.0...863e6af55c29fd8f36becfa87bcf45a3e77e775d
 [1.2.0]: https://github.com/sanjings/sanjing-cli/compare/24e2d5eb33410656229d7e1490021f8c678094f9...v1.2.0
 [1.1.0]: https://github.com/sanjings/sanjing-cli/compare/188643b099b54b66f525f65d4a7f8bf92dd01d71...24e2d5eb33410656229d7e1490021f8c678094f9
 [1.0.1]: https://github.com/sanjings/sanjing-cli/commit/188643b099b54b66f525f65d4a7f8bf92dd01d71
