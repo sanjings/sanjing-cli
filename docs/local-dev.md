@@ -1,6 +1,6 @@
 # 本地调试
 
-在仓库根目录操作。需要 Node.js 20+，包管理器用 pnpm（`package.json` 的 `packageManager` 为 `pnpm@9.15.0`；`preinstall` 会拒绝其它包管理器）。
+在仓库根目录操作。需要 Node.js 22+，包管理器用 pnpm（`package.json` 的 `packageManager` 为 `pnpm@9.15.0`；`preinstall` 会拒绝其它包管理器）。
 
 ## 日常脚本
 
