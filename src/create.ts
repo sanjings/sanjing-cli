@@ -1,5 +1,5 @@
 import { execSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -18,11 +18,21 @@ import { copyAndRenderDir, renderTemplatePlaceholders, type RenderVars } from ".
 import { c, CLI_BIN_NAME, describeError, SYM } from "./utils/shared.js";
 import { resolveTemplateSpec, type ResolvedTemplate } from "./utils/template-resolve.js";
 
-/** 离线模式下替换 giget 的 http/https provider，避免其解析阶段发 HEAD 请求。 */
-const offlineHttpProvider: TemplateProvider = (input) => {
+/** 离线模式下替换 giget 的 http/https provider，避免其解析阶段发 HEAD 请求。
+ *  用完整 URL 的稳定哈希作为身份，避免仅凭 basename + URL 前缀撞包；
+ *  元数据里保留来源 URL，便于缓存精确匹配。此 provider 不发起任何网络请求。 */
+export const offlineHttpProvider: TemplateProvider = (input) => {
   const url = new URL(input);
   const name = basename(url.pathname) || "template";
-  return { name: `${name}-${url.href.slice(0, 8)}`, version: "", subdir: "", tar: url.href, defaultDir: name };
+  const identity = createHash("sha256").update(url.href).digest("hex");
+  return {
+    name: `${name}-${identity.slice(0, 12)}`,
+    version: identity,
+    subdir: "",
+    tar: url.href,
+    defaultDir: name,
+    url: url.href,
+  };
 };
 export const copyLocalTemplate = (src: string, dest: string): Promise<void> => copyAndRenderDir(src, dest);
 export async function createProject(projectName: string | undefined, options: InitOptions): Promise<void> {
@@ -37,12 +47,14 @@ export async function createProject(projectName: string | undefined, options: In
   let catalog: CatalogTemplate[] = [];
   try {
     if (projectName?.trim()) name = projectName.trim();
-    else {
+    else if (process.stdin.isTTY) {
       const { projectNamePrompt } = await import("./prompt.js");
       name = await projectNamePrompt((v) => {
         const res = validateNpmPackageName(v);
         return res.validForNewPackages ? "" : res.errors?.join(", ") || "Invalid npm package name";
       });
+    } else {
+      throw new Error(r("Project name is required in non-interactive mode. Pass it as the first argument."));
     }
     const check = validateNpmPackageName(name);
     if (!check.validForNewPackages) {
@@ -61,7 +73,7 @@ export async function createProject(projectName: string | undefined, options: In
           throw new Error(r(`Target directory ${targetDir} already exists. Use -f to overwrite.`));
         }
         if (!(await (await import("./prompt.js")).overwritePrompt())) {
-          return console.log(c("yellow", "\\nOperation cancelled."));
+          return console.log(c("yellow", "\nOperation cancelled."));
         }
       }
     }
@@ -75,10 +87,10 @@ export async function createProject(projectName: string | undefined, options: In
       }
       printWarnings(loaded.warnings);
     }
-    templateInput =
-      options.template !== undefined
-        ? options.template.trim()
-        : await (await import("./prompt.js")).templatePrompt(catalog);
+    if (options.template !== undefined) templateInput = options.template.trim();
+    else if (process.stdin.isTTY)
+      templateInput = await (await import("./prompt.js")).templatePrompt(catalog);
+    else throw new Error(r("Template is required in non-interactive mode. Pass --template <source>."));
   } catch (e) {
     if (e instanceof Error && e.message === "User cancelled") return console.log(c("yellow", "\nOperation cancelled."));
     throw e;
@@ -93,6 +105,13 @@ export async function createProject(projectName: string | undefined, options: In
   if (options.offline && useGit) {
     throw new Error(
       r("--offline cannot be used with git-protocol templates; git templates are not cached for offline use."),
+    );
+  }
+  if (options.offline && resolved.kind === "remote" && /^https?:\/\//i.test(resolved.source)) {
+    throw new Error(
+      r(
+        "--offline cannot be used with raw HTTP(S) template URLs; they cannot be mapped to the offline cache reliably. Run once online, or use a hosted template (github:/gitlab:/...) or a local path.",
+      ),
     );
   }
   if (options.dryRun) {
@@ -141,18 +160,38 @@ export async function createProject(projectName: string | undefined, options: In
   const staging = await mkdtemp(join(parent, `.${basename(targetDir)}.staging-`));
   let committed = false;
   let backupPath: string | undefined;
-  const cleanupTemp = async (): Promise<void> => {
-    await rm(staging, { recursive: true, force: true }).catch(() => {});
-    if (backupPath && !existsSync(targetDir) && existsSync(backupPath)) {
-      await rename(backupPath, targetDir).catch(() => {});
-    }
-    if (madeParent) await rmdir(parent).catch(() => {});
+  let interrupted = false;
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanupTemp = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+      if (backupPath && existsSync(backupPath)) {
+        if (!existsSync(targetDir)) {
+          try {
+            await rename(backupPath, targetDir);
+            backupPath = undefined;
+          } catch {
+            console.error(c("red", r(`Failed to restore original directory after interruption. Backup retained at: ${backupPath}`)));
+          }
+        } else {
+          await rm(backupPath, { recursive: true, force: true }).catch(() => {});
+          backupPath = undefined;
+        }
+      }
+      if (madeParent) await rmdir(parent).catch(() => {});
+    })();
+    return cleanupPromise;
   };
-  const onSignal = (): void => {
-    void cleanupTemp().finally(() => process.exit(130));
+  const requestShutdown = (code: number): void => {
+    if (interrupted) return;
+    interrupted = true;
+    void cleanupTemp().finally(() => process.exit(code));
   };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  const onSigint = (): void => requestShutdown(130);
+  const onSigterm = (): void => requestShutdown(143);
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
   const vars: RenderVars = {
     projectName: name,
     author: process.env.npm_init_author_name ?? process.env.USER ?? process.env.USERNAME ?? "unknown",
@@ -181,8 +220,8 @@ export async function createProject(projectName: string | undefined, options: In
     }
     committed = true;
   } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
     if (!committed) {
       await cleanupTemp();
     }

@@ -195,6 +195,23 @@ describe("createProject overwrite safety", () => {
     logSpy.mockRestore();
   });
 
+  it("requires a project name in non-interactive mode", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    const tpl = createLocalTemplate(root!);
+    await expect(createProject(undefined, { template: tpl })).rejects.toThrow(/Project name is required/);
+  });
+
+  it("requires a template in non-interactive mode", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    await expect(createProject("no-tpl-app", {})).rejects.toThrow(/Template is required/);
+  });
+
+  it("rejects raw HTTP(S) templates in offline mode", async () => {
+    await expect(
+      createProject("http-offline-app", { force: true, template: "https://example.com/tpl.tar.gz", offline: true }),
+    ).rejects.toThrow(/raw HTTP/);
+  });
+
   it("skips git init with --no-git", async () => {
     const tpl = createLocalTemplate(root!);
 
