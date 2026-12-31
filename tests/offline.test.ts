@@ -1,0 +1,163 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { gigetCacheRoot, templateFiles, writeCachedGithubTemplate } from "./helpers/giget-cache.js";
+
+vi.mock("../src/prompt.js", () => ({
+  overwritePrompt: vi.fn(),
+  templatePrompt: vi.fn(),
+  projectNamePrompt: vi.fn(),
+}));
+
+vi.mock("../src/utils/loading.js", () => ({
+  loadingFn: (fn: () => Promise<unknown>) => fn(),
+}));
+
+const { createProject, offlineHttpProvider } = await import("../src/create.js");
+
+function leftovers(root: string): string[] {
+  return readdirSync(root).filter((name) => name.includes(".staging-") || name.includes(".backup-"));
+}
+
+function restoreEnv(key: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+describe("createProject --offline template cache", () => {
+  let root: string | undefined;
+  let cacheRoot: string;
+  let repoDirs: string[];
+  let originalCwd: string;
+  let originalConfigDir: string | undefined;
+  let originalRegistry: string | undefined;
+  let originalXdgCache: string | undefined;
+  let originalStdinIsTTY: boolean | undefined;
+
+  beforeEach(() => {
+    originalCwd = process.cwd();
+    originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
+    originalRegistry = process.env.SANJING_CLI_REGISTRY;
+    originalXdgCache = process.env.XDG_CACHE_HOME;
+    originalStdinIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    root = mkdtempSync(join(tmpdir(), "s-cli-offline-"));
+    const cacheHome = join(root, "cache-home");
+    cacheRoot = gigetCacheRoot(cacheHome);
+    repoDirs = [];
+    process.env.XDG_CACHE_HOME = cacheHome;
+    process.env.SANJING_CLI_CONFIG_DIR = join(root, "config");
+    delete process.env.SANJING_CLI_REGISTRY;
+    process.chdir(root);
+  });
+
+  afterEach(() => {
+    process.chdir(originalCwd);
+    restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
+    restoreEnv("SANJING_CLI_REGISTRY", originalRegistry);
+    restoreEnv("XDG_CACHE_HOME", originalXdgCache);
+    Object.defineProperty(process.stdin, "isTTY", { value: originalStdinIsTTY, configurable: true });
+    for (const dir of repoDirs) rmSync(dir, { recursive: true, force: true });
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+      root = undefined;
+    }
+  });
+
+  it("restores the cached template when the exact source and ref are present offline", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v1", templateFiles("v1-marker"));
+    repoDirs.push(cached.dir);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await createProject("offline-v1", { force: true, template: "github:acme/tpl#v1", offline: true, skipGitInit: true });
+
+    const output = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+    logSpy.mockRestore();
+    expect(output).toContain("Offline mode: no network access.");
+    expect(output).toContain("Registry cache: not available");
+
+    const target = join(root!, "offline-v1");
+    expect(readFileSync(join(target, "README.md"), "utf8")).toBe(
+      `# offline-v1\n\nMarker: v1-marker\n`,
+    );
+    expect(readFileSync(join(target, "src", "main.ts"), "utf8")).toBe('export const marker = "v1-marker";\n');
+    const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { name: string };
+    expect(pkg.name).toBe("offline-v1");
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("uses --ref to select the exact cached ref instead of the source ref", async () => {
+    const v1 = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v1", templateFiles("v1-marker"));
+    const v2 = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v2", templateFiles("v2-marker"));
+    repoDirs.push(v1.dir);
+
+    await createProject("ref-offline", {
+      force: true,
+      template: "github:acme/tpl#v1",
+      ref: "v2",
+      offline: true,
+      skipGitInit: true,
+    });
+
+    const target = join(root!, "ref-offline");
+    expect(readFileSync(join(target, "src", "main.ts"), "utf8")).toBe('export const marker = "v2-marker";\n');
+    expect(existsSync(join(v2.file))).toBe(true);
+  });
+
+  it("rejects a wrong ref with a clear offline error and leaves no target or staging around", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v1", templateFiles("v1-marker"));
+    repoDirs.push(cached.dir);
+
+    await expect(
+      createProject("wrong-ref-app", { force: true, template: "github:acme/tpl#v9", offline: true, skipGitInit: true }),
+    ).rejects.toThrow(/No cached template found for github:acme\/tpl#v9/);
+
+    expect(existsSync(join(root!, "wrong-ref-app"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("rejects a different source that happens to share a template basename", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v1", templateFiles("v1-marker"));
+    repoDirs.push(cached.dir);
+
+    await expect(
+      createProject("wrong-source-app", { force: true, template: "github:other/tpl#v1", offline: true, skipGitInit: true }),
+    ).rejects.toThrow(/No cached template found for github:other\/tpl#v1/);
+
+    expect(existsSync(join(root!, "wrong-source-app"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("keeps an existing target directory untouched when the offline cache misses", async () => {
+    const target = join(root!, "existing-app");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep.txt"), "precious", "utf8");
+
+    await expect(
+      createProject("existing-app", { force: true, template: "github:acme/tpl#missing", offline: true, skipGitInit: true }),
+    ).rejects.toThrow(/No cached template found/);
+
+    expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("precious");
+    expect(existsSync(join(target, "package.json"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("maps raw HTTP(S) templates to a URL-specific provider identity without claiming a cache hit for another source", () => {
+    const first = offlineHttpProvider("https://one.example/tpl.tar.gz");
+    const same = offlineHttpProvider("https://one.example/tpl.tar.gz");
+    const otherHost = offlineHttpProvider("https://two.example/tpl.tar.gz");
+    const otherQuery = offlineHttpProvider("https://one.example/tpl.tar.gz?token=abc");
+
+    expect(first.name).toBe(same.name);
+    expect(first.version).toBe(same.version);
+    expect(first.name).not.toBe(otherHost.name);
+    expect(first.version).not.toBe(otherHost.version);
+    expect(first.version).not.toBe(otherQuery.version);
+    expect(first.name).toMatch(/^tpl\.tar\.gz-[0-9a-f]{12}$/);
+    expect(first.version).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.tar).toBe("https://one.example/tpl.tar.gz");
+  });
+});

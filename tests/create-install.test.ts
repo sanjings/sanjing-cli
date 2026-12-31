@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,6 +63,7 @@ describe("createProject --install", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     process.chdir(originalCwd);
     if (originalConfigDir === undefined) {
       delete process.env.SANJING_CLI_CONFIG_DIR;
@@ -106,10 +107,34 @@ describe("createProject --install", () => {
   it("fails with the command name when the install exits non-zero", async () => {
     const tpl = createTemplate(root!, { name: "tpl", packageManager: "pnpm@9.15.0" });
     spawnSyncMock.mockReturnValue({ status: 1 });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(createProject("install-app", { force: true, template: tpl, install: true })).rejects.toThrow(
       /pnpm install exited with code 1/,
     );
+
+    const target = join(root!, "install-app");
+    expect(existsSync(join(target, "package.json"))).toBe(true);
+    const output = consoleError.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(output).toContain("Installation failed. Project kept at");
+    expect(output).toContain("Retry: pnpm install");
+    consoleError.mockRestore();
+  });
+
+  it("keeps the project and reports the retry command when the install command cannot start", async () => {
+    const tpl = createTemplate(root!, { name: "tpl", packageManager: "pnpm@9.15.0" });
+    spawnSyncMock.mockReturnValue({ error: new Error("spawn pnpm ENOENT") });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(createProject("spawn-fail-app", { force: true, template: tpl, install: true })).rejects.toThrow(
+      /Failed to run pnpm install: spawn pnpm ENOENT/,
+    );
+
+    expect(existsSync(join(root!, "spawn-fail-app", "package.json"))).toBe(true);
+    const output = consoleError.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(output).toContain("Installation failed. Project kept at");
+    expect(output).toContain("Retry: pnpm install");
+    consoleError.mockRestore();
   });
 
   it("does not run any install without --install", async () => {

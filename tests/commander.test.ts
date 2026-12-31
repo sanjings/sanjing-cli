@@ -112,6 +112,20 @@ describe("parseCli", () => {
     });
   });
 
+  it("parses init --offline and rejects combining it with --git or --install", async () => {
+    process.argv = ["node", "s-cli", "init", "my-app", "--offline", "--no-git"];
+    await expect(parseCli()).resolves.toEqual({
+      type: "init",
+      projectName: "my-app",
+      options: { cloneWithGit: false, skipGitInit: true, offline: true },
+    });
+
+    process.argv = ["node", "s-cli", "init", "my-app", "--offline", "--git"];
+    await expect(parseCli()).rejects.toThrow("Invalid command");
+    process.argv = ["node", "s-cli", "init", "my-app", "--offline", "--install"];
+    await expect(parseCli()).rejects.toThrow("Invalid command");
+  });
+
   it("parses list and doctor json flags", async () => {
     process.argv = ["node", "s-cli", "list", "--json"];
     await expect(parseCli()).resolves.toEqual({ type: "list", json: true });

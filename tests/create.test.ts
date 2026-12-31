@@ -161,11 +161,15 @@ describe("createProject overwrite safety", () => {
 
   it("exits quietly when the project name prompt is cancelled", async () => {
     projectNamePromptMock.mockRejectedValue(new Error("User cancelled"));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await createProject(undefined, {});
 
+    const output = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(output).toContain("\nOperation cancelled.");
     expect(existsSync(join(root!, "prompted-app"))).toBe(false);
     expect(stagingLeftovers(root!)).toEqual([]);
+    logSpy.mockRestore();
   });
 
   it("does not write anything in dry-run mode", async () => {
@@ -195,6 +199,25 @@ describe("createProject overwrite safety", () => {
     logSpy.mockRestore();
   });
 
+  it("includes offline mode details in the dry-run JSON plan", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await createProject("offline-plan-app", {
+      force: true,
+      template: "github:acme/tpl#v1",
+      dryRun: true,
+      offline: true,
+      json: true,
+    });
+    const output = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+    const plan = JSON.parse(output) as Record<string, unknown>;
+    expect(plan.offline).toBe(true);
+    expect(plan.registryCacheAge).toBeNull();
+    expect(plan.registryCacheFetchedAt).toBeNull();
+    expect(plan.downloadChannel).toBe("giget");
+    expect(plan.catalogSource).toContain("offline mode");
+    logSpy.mockRestore();
+  });
+
   it("requires a project name in non-interactive mode", async () => {
     Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
     const tpl = createLocalTemplate(root!);
@@ -206,10 +229,39 @@ describe("createProject overwrite safety", () => {
     await expect(createProject("no-tpl-app", {})).rejects.toThrow(/Template is required/);
   });
 
+  it("rejects an existing target directory in non-interactive mode without -f", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    const target = join(root!, "existing-app");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep.txt"), "old-content", "utf8");
+    const tpl = createLocalTemplate(root!);
+
+    await expect(createProject("existing-app", { template: tpl })).rejects.toThrow(
+      /already exists\. Use -f to overwrite/,
+    );
+
+    expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("old-content");
+    expect(existsSync(join(target, "package.json"))).toBe(false);
+    expect(overwritePromptMock).not.toHaveBeenCalled();
+    expect(stagingLeftovers(root!)).toEqual([]);
+  });
+
   it("rejects raw HTTP(S) templates in offline mode", async () => {
     await expect(
       createProject("http-offline-app", { force: true, template: "https://example.com/tpl.tar.gz", offline: true }),
     ).rejects.toThrow(/raw HTTP/);
+    await expect(
+      createProject("http-offline-app", { force: true, template: "http:example.com/tpl.tar.gz", offline: true }),
+    ).rejects.toThrow(/raw HTTP/);
+  });
+
+  it("rejects --offline combined with --git or --install", async () => {
+    await expect(createProject("offline-git-app", { offline: true, cloneWithGit: true })).rejects.toThrow(
+      /--offline cannot be combined with --git/,
+    );
+    await expect(createProject("offline-install-app", { offline: true, install: true })).rejects.toThrow(
+      /--offline cannot be combined with --install/,
+    );
   });
 
   it("skips git init with --no-git", async () => {

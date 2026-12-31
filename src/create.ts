@@ -65,7 +65,7 @@ export async function createProject(projectName: string | undefined, options: In
     if (check.warnings?.length) console.log(c("yellow", r(`Package name warnings: ${check.warnings.join(", ")}`)));
     targetDir = join(process.cwd(), name);
     exists = existsSync(targetDir);
-  if (exists) {
+    if (exists) {
       if (!statSync(targetDir).isDirectory())
         throw new Error(r(`Target path ${targetDir} exists but is not a directory`));
       if (!options.force && !options.dryRun) {
@@ -107,7 +107,7 @@ export async function createProject(projectName: string | undefined, options: In
       r("--offline cannot be used with git-protocol templates; git templates are not cached for offline use."),
     );
   }
-  if (options.offline && resolved.kind === "remote" && /^https?:\/\//i.test(resolved.source)) {
+  if (options.offline && resolved.kind === "remote" && /^https?:/i.test(resolved.source)) {
     throw new Error(
       r(
         "--offline cannot be used with raw HTTP(S) template URLs; they cannot be mapped to the offline cache reliably. Run once online, or use a hosted template (github:/gitlab:/...) or a local path.",
@@ -159,33 +159,55 @@ export async function createProject(projectName: string | undefined, options: In
   if (madeParent) await mkdir(parent, { recursive: true });
   const staging = await mkdtemp(join(parent, `.${basename(targetDir)}.staging-`));
   let committed = false;
+  let stagedTargetPlaced = false;
   let backupPath: string | undefined;
-  let interrupted = false;
+  let interruptedCode: number | undefined;
   let cleanupPromise: Promise<void> | undefined;
+  /** 串行化目录改动：信号清理与主流程的 rename/rm 不并发操作同一目录。 */
+  let dirQueue: Promise<void> = Promise.resolve();
+  const runExclusive = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = dirQueue.then(task, task);
+    dirQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  const assertActive = (): void => {
+    if (interruptedCode !== undefined) throw new Error("Interrupted");
+  };
+  const restoreBackup = async (): Promise<void> => {
+    if (!backupPath || !existsSync(backupPath)) return;
+    if (existsSync(targetDir)) {
+      if (!stagedTargetPlaced) {
+        console.error(c("red", r(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+        return;
+      }
+      await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      if (existsSync(targetDir)) {
+        console.error(c("red", r(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+        return;
+      }
+    }
+    try {
+      await rename(backupPath, targetDir);
+      backupPath = undefined;
+    } catch {
+      console.error(c("red", r(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+    }
+  };
   const cleanupTemp = (): Promise<void> => {
     if (cleanupPromise) return cleanupPromise;
-    cleanupPromise = (async () => {
+    cleanupPromise = runExclusive(async () => {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
-      if (backupPath && existsSync(backupPath)) {
-        if (!existsSync(targetDir)) {
-          try {
-            await rename(backupPath, targetDir);
-            backupPath = undefined;
-          } catch {
-            console.error(c("red", r(`Failed to restore original directory after interruption. Backup retained at: ${backupPath}`)));
-          }
-        } else {
-          await rm(backupPath, { recursive: true, force: true }).catch(() => {});
-          backupPath = undefined;
-        }
-      }
+      await restoreBackup();
       if (madeParent) await rmdir(parent).catch(() => {});
-    })();
+    });
     return cleanupPromise;
   };
   const requestShutdown = (code: number): void => {
-    if (interrupted) return;
-    interrupted = true;
+    if (interruptedCode !== undefined) return;
+    interruptedCode = code;
     void cleanupTemp().finally(() => process.exit(code));
   };
   const onSigint = (): void => requestShutdown(130);
@@ -199,24 +221,30 @@ export async function createProject(projectName: string | undefined, options: In
   };
   try {
     await stageTemplate(resolved, staging, useGit, vars, name, options.offline === true, r);
-    if (!exists) await rename(staging, targetDir);
-    else {
-      const backup = join(parent, `.${basename(targetDir)}.backup-${randomBytes(6).toString("hex")}`);
-      backupPath = backup;
-      await rename(targetDir, backup);
-      try {
+    assertActive();
+    if (!exists) {
+      await runExclusive(async () => {
+        assertActive();
         await rename(staging, targetDir);
-      } catch (e) {
-        try {
-          await rename(backup, targetDir);
-          backupPath = undefined;
-        } catch {
-          console.error(c("red", r(`Failed to restore original directory after staging failure. Backup retained at: ${backup}`)));
-        }
-        throw e;
-      }
-      await rm(backup, { recursive: true, force: true }).catch(() => {});
-      backupPath = undefined;
+        stagedTargetPlaced = true;
+      });
+    } else {
+      const backup = join(parent, `.${basename(targetDir)}.backup-${randomBytes(6).toString("hex")}`);
+      await runExclusive(async () => {
+        assertActive();
+        backupPath = backup;
+        await rename(targetDir, backup);
+      });
+      await runExclusive(async () => {
+        assertActive();
+        await rename(staging, targetDir);
+        stagedTargetPlaced = true;
+      });
+      await runExclusive(async () => {
+        assertActive();
+        if (backupPath && existsSync(backupPath)) await rm(backupPath, { recursive: true, force: true }).catch(() => {});
+        backupPath = undefined;
+      });
     }
     committed = true;
   } finally {
