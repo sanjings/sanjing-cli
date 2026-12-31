@@ -12,6 +12,7 @@ export interface InitOptions {
   dryRun?: boolean;
   ref?: string;
   json?: boolean;
+  offline?: boolean;
 }
 export type CliAction =
   | { type: "list" | "doctor" | "template-list"; json?: boolean }
@@ -24,7 +25,7 @@ export type CliAction =
 
 const HELP: Record<string, string> = {
   root: `Usage: ${CLI_BIN_NAME} [options] [command]\n\nA simple frontend scaffolding tool\n\nOptions:\n  -v, --version  display version number\n  -h, --help     display help for command\n\nCommands:\n  list [--json]                  list all available templates\n  doctor [--json]                check Node.js, package managers, git, config and registry\n  init [options] [project-name]  create a new project\n  template                       manage templates and the remote template registry`,
-  init: `Usage: ${CLI_BIN_NAME} init [options] [project-name]\n\nOptions:\n  -f, --force            overwrite target directory\n  -t, --template <spec>  template name, owner/repo[#ref], provider:src, or local path\n  --git / --no-git       clone via git / skip git init\n  --install              install dependencies\n  --dry-run              print execution plan only\n  --ref <ref>            override template branch/tag\n  --json                 output JSON plan`,
+  init: `Usage: ${CLI_BIN_NAME} init [options] [project-name]\n\nOptions:\n  -f, --force            overwrite target directory\n  -t, --template <spec>  template name, owner/repo[#ref], provider:src, or local path\n  --git / --no-git       clone via git / skip git init\n  --install              install dependencies\n  --dry-run              print execution plan only\n  --ref <ref>            override template branch/tag\n  --offline              use only local and cached templates (no network access)\n  --json                 output JSON plan`,
   template: `Usage: ${CLI_BIN_NAME} template <list|check|add|remove|registry> [options]`,
   registry: `Usage: ${CLI_BIN_NAME} template registry <set <url>|show|reset|sync>`,
 };
@@ -41,6 +42,7 @@ const INIT_OPT: OptDefs = {
   install: B,
   "dry-run": B,
   ref: S,
+  offline: B,
   ...J,
 };
 const ADD_OPT: OptDefs = { description: { ...S, short: "d" }, tags: { ...S, short: "T" }, ...H };
@@ -97,7 +99,14 @@ export async function parseCli(): Promise<CliAction> {
       dryRun: b(v, "dry-run"),
       ref: s(v, "ref"),
       json: b(v, "json"),
+      offline: b(v, "offline"),
     };
+    if (options.offline) {
+      if (options.cloneWithGit)
+        fail("Error: --offline cannot be combined with --git; git templates are not cached for offline use.");
+      if (options.install)
+        fail("Error: --offline cannot be combined with --install; dependency installation requires network access.");
+    }
     return { type: "init", projectName: pos[0]?.trim() || undefined, options };
   }
   if (cmd === "template") {

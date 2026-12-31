@@ -4,6 +4,7 @@ import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import type { DownloadTemplateOptions, TemplateProvider } from "giget";
 import validateNpmPackageName from "validate-npm-package-name";
 
 import type { InitOptions } from "./commander.js";
@@ -12,13 +13,26 @@ import { loadCatalog, printWarnings, type CatalogTemplate } from "./utils/catalo
 import { validateRef } from "./utils/git-clone.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import * as pmUtil from "./utils/pm.js";
+import { getRegistryCacheAge } from "./utils/registry.js";
 import { copyAndRenderDir, renderTemplatePlaceholders, type RenderVars } from "./utils/render.js";
 import { c, CLI_BIN_NAME, describeError, SYM } from "./utils/shared.js";
 import { resolveTemplateSpec, type ResolvedTemplate } from "./utils/template-resolve.js";
 
+/** 离线模式下替换 giget 的 http/https provider，避免其解析阶段发 HEAD 请求。 */
+const offlineHttpProvider: TemplateProvider = (input) => {
+  const url = new URL(input);
+  const name = basename(url.pathname) || "template";
+  return { name: `${name}-${url.href.slice(0, 8)}`, version: "", subdir: "", tar: url.href, defaultDir: name };
+};
 export const copyLocalTemplate = (src: string, dest: string): Promise<void> => copyAndRenderDir(src, dest);
 export async function createProject(projectName: string | undefined, options: InitOptions): Promise<void> {
   const r = createRedactor([], process.env);
+  if (options.offline) {
+    if (options.cloneWithGit)
+      throw new Error(r("--offline cannot be combined with --git; git templates are not cached for offline use."));
+    if (options.install)
+      throw new Error(r("--offline cannot be combined with --install; dependency installation requires network access."));
+  }
   let [name, targetDir, exists, templateInput]: [string, string, boolean, string] = ["", "", false, ""];
   let catalog: CatalogTemplate[] = [];
   try {
@@ -46,9 +60,16 @@ export async function createProject(projectName: string | undefined, options: In
         return console.log(c("yellow", "\nOperation cancelled."));
       }
     }
-    const loaded = await loadCatalog({ refreshRegistry: options.dryRun ? false : !options.template });
+    const loaded = await loadCatalog({ refreshRegistry: options.dryRun || options.offline ? false : !options.template });
     catalog = loaded.templates;
-    if (!options.dryRun) printWarnings(loaded.warnings);
+    if (!options.dryRun) {
+      if (options.offline) {
+        const cacheAge = getRegistryCacheAge();
+        const ageText = cacheAge ? `${cacheAge.age} (cached at ${cacheAge.fetchedAt})` : "not available";
+        console.log(c("gray", r(`Offline mode: no network access. Registry cache: ${ageText}`)));
+      }
+      printWarnings(loaded.warnings);
+    }
     templateInput =
       options.template !== undefined
         ? options.template.trim()
@@ -64,16 +85,24 @@ export async function createProject(projectName: string | undefined, options: In
     resolved = { ...resolved, source: `${resolved.source.replace(/#[^#]*$/, "")}#${options.ref}` };
   }
   const useGit = resolved.kind === "remote" && (options.cloneWithGit === true || resolved.protocol === "git");
+  if (options.offline && useGit) {
+    throw new Error(
+      r("--offline cannot be used with git-protocol templates; git templates are not cached for offline use."),
+    );
+  }
   if (options.dryRun) {
     const pm =
       resolved.kind === "local"
         ? pmUtil.resolveProjectStartHint(resolved.absolutePath).packageManager
         : pmUtil.detectPackageManager(process.env);
     const src = r(resolved.kind === "remote" ? resolved.source : resolved.absolutePath);
+    const cacheAge = options.offline ? getRegistryCacheAge() : undefined;
     const plan = {
       dryRun: true,
       projectName: r(name),
-      catalogSource: "local config + cached registry + built-in templates (no network refresh in dry-run)",
+      catalogSource: options.offline
+        ? "local config + cached registry + built-in templates (offline mode, no network access)"
+        : "local config + cached registry + built-in templates (no network refresh in dry-run)",
       templateInput: r(templateInput),
       resolvedTemplate: {
         kind: resolved.kind,
@@ -85,10 +114,20 @@ export async function createProject(projectName: string | undefined, options: In
       force: options.force === true,
       downloadChannel: useGit ? "git" : "giget",
       packageManager: pm,
+      ...(options.offline
+        ? {
+            offline: true,
+            registryCacheAge: cacheAge?.age ?? null,
+            registryCacheFetchedAt: cacheAge?.fetchedAt ?? null,
+          }
+        : {}),
     };
     if (options.json) return console.log(JSON.stringify(plan, null, 2));
+    const offlineInfo = options.offline
+      ? `\n  Offline mode:     enabled (no network access)\n  Registry cache:   ${cacheAge ? `${cacheAge.age} (${cacheAge.fetchedAt})` : "not available"}`
+      : "";
     return console.log(
-      `${c("cyan", "Dry run (no files will be created):")}\n  Catalog source:  local config + cached registry + built-in (no network refresh)\n  Project name:     ${c("green", plan.projectName)}\n  Template input:   ${plan.templateInput}\n  Resolved source:  ${src}\n  Target directory: ${plan.targetDir}\n  Overwrite status: ${plan.overwriteStatus}\n  Download channel: ${plan.downloadChannel}\n  Package manager:  ${pm}`,
+      `${c("cyan", "Dry run (no files will be created):")}\n  Catalog source:  local config + cached registry + built-in${options.offline ? " (offline, no network)" : " (no network refresh)"}\n  Project name:     ${c("green", plan.projectName)}\n  Template input:   ${plan.templateInput}\n  Resolved source:  ${src}\n  Target directory: ${plan.targetDir}\n  Overwrite status: ${plan.overwriteStatus}\n  Download channel: ${plan.downloadChannel}\n  Package manager:  ${pm}${offlineInfo}`,
     );
   }
   const parent = dirname(targetDir);
@@ -102,7 +141,7 @@ export async function createProject(projectName: string | undefined, options: In
     year: String(new Date().getFullYear()),
   };
   try {
-    await stageTemplate(resolved, staging, useGit, vars, name);
+    await stageTemplate(resolved, staging, useGit, vars, name, options.offline === true, r);
     if (!exists) await rename(staging, targetDir);
     else {
       const backup = join(parent, `.${basename(targetDir)}.backup-${randomBytes(6).toString("hex")}`);
@@ -155,6 +194,8 @@ async function stageTemplate(
   useGit: boolean,
   vars: RenderVars,
   name: string,
+  offline: boolean,
+  r: (text: string) => string,
 ): Promise<void> {
   const { loadingFn } = await import("./utils/loading.js");
   if (res.kind === "local") {
@@ -173,9 +214,31 @@ async function stageTemplate(
     const auth = resolveTemplateAuth(res.source);
     const { downloadTemplate } = await import("giget");
     try {
-      const dl = { dir: staging, force: true, ...(auth.token ? { auth: auth.token } : {}) };
-      await loadingFn(() => downloadTemplate(res.source, dl), "Downloading template. Please wait...");
+      const dl: DownloadTemplateOptions = {
+        dir: staging,
+        force: true,
+        ...(offline
+          ? {
+              offline: true,
+              registry: false,
+              providers: { http: offlineHttpProvider, https: offlineHttpProvider },
+            }
+          : {}),
+        ...(auth.token ? { auth: auth.token } : {}),
+      };
+      await loadingFn(
+        () => downloadTemplate(res.source, dl),
+        offline ? "Restoring cached template. Please wait..." : "Downloading template. Please wait...",
+      );
     } catch (e) {
+      if (offline && e instanceof Error && /Tarball not found/i.test(e.message)) {
+        const src = r(res.source);
+        throw new Error(
+          r(
+            `No cached template found for ${src} (offline mode). Run without --offline to download it, or pass a local template path with -t.`,
+          ),
+        );
+      }
       throw new Error(redactSecrets(describeError(e), [auth.token], process.env));
     }
   }
