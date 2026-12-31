@@ -59,11 +59,14 @@ describe("createProject overwrite safety", () => {
   let originalCwd: string;
   let originalConfigDir: string | undefined;
   let originalRegistry: string | undefined;
+  let originalStdinIsTTY: boolean | undefined;
 
   beforeEach(() => {
     originalCwd = process.cwd();
     originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
     originalRegistry = process.env.SANJING_CLI_REGISTRY;
+    originalStdinIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
     root = mkdtempSync(join(tmpdir(), "s-cli-create-"));
     process.chdir(root);
     /** 把配置目录也指向临时目录：不读真实 ~/.sanjing-cli，也不会尝试远端清单。 */
@@ -78,6 +81,7 @@ describe("createProject overwrite safety", () => {
     process.chdir(originalCwd);
     restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
     restoreEnv("SANJING_CLI_REGISTRY", originalRegistry);
+    Object.defineProperty(process.stdin, "isTTY", { value: originalStdinIsTTY, configurable: true });
     if (root) {
       rmSync(root, { recursive: true, force: true });
       root = undefined;

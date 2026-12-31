@@ -53,11 +53,16 @@ export async function createProject(projectName: string | undefined, options: In
     if (check.warnings?.length) console.log(c("yellow", r(`Package name warnings: ${check.warnings.join(", ")}`)));
     targetDir = join(process.cwd(), name);
     exists = existsSync(targetDir);
-    if (exists) {
+  if (exists) {
       if (!statSync(targetDir).isDirectory())
         throw new Error(r(`Target path ${targetDir} exists but is not a directory`));
-      if (!options.force && !options.dryRun && !(await (await import("./prompt.js")).overwritePrompt())) {
-        return console.log(c("yellow", "\nOperation cancelled."));
+      if (!options.force && !options.dryRun) {
+        if (!process.stdin.isTTY) {
+          throw new Error(r(`Target directory ${targetDir} already exists. Use -f to overwrite.`));
+        }
+        if (!(await (await import("./prompt.js")).overwritePrompt())) {
+          return console.log(c("yellow", "\\nOperation cancelled."));
+        }
       }
     }
     const loaded = await loadCatalog({ refreshRegistry: options.dryRun || options.offline ? false : !options.template });

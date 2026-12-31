@@ -132,6 +132,8 @@ describe("Historical bug fixes as property-based tests", () => {
       await checkAsyncProp(
         cases,
         async ({ fileName, fileBody, mode, scoped }) => {
+          const origIsTTY = process.stdin.isTTY;
+          Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
           const root = makeTmp("scli-b3-");
           process.chdir(root);
           process.env.SANJING_CLI_CONFIG_DIR = join(root, "cfg");
@@ -174,11 +176,13 @@ describe("Historical bug fixes as property-based tests", () => {
           const parent = scoped ? join(root, "@scope") : root;
           const leftovers = readdirSync(parent).filter((n) => n.includes(".staging-") || n.includes(".backup-"));
           expect(leftovers).toEqual([]);
+          Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
         },
         { numRuns: 24 },
       );
     } finally {
       process.chdir(cwdBefore);
+      Object.defineProperty(process.stdin, "isTTY", { value: undefined, configurable: true });
       if (cfgBackup === undefined) delete process.env.SANJING_CLI_CONFIG_DIR;
       else process.env.SANJING_CLI_CONFIG_DIR = cfgBackup;
       if (regBackup === undefined) delete process.env.SANJING_CLI_REGISTRY;

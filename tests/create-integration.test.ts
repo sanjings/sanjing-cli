@@ -23,6 +23,7 @@ const templatePromptMock = templatePrompt as Mock;
 const projectNamePromptMock = projectNamePrompt as Mock;
 
 const originalCwd = process.cwd();
+let originalStdinIsTTY: boolean | undefined;
 
 function createTemplate(root: string): string {
   const tpl = join(root, "template");
@@ -59,6 +60,8 @@ describe("createProject integration pipeline", () => {
   let root: string | undefined;
 
   beforeEach(() => {
+    originalStdinIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
     root = mkdtempSync(join(tmpdir(), "s-cli-integration-"));
     process.chdir(root);
     vi.stubEnv("SANJING_CLI_CONFIG_DIR", join(root, "config"));
@@ -72,6 +75,7 @@ describe("createProject integration pipeline", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     process.chdir(originalCwd);
+    Object.defineProperty(process.stdin, "isTTY", { value: originalStdinIsTTY, configurable: true });
     if (root) {
       rmSync(root, { recursive: true, force: true });
       root = undefined;
