@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -298,6 +299,28 @@ function createSmokeTemplate(root: string): string {
 
 function stagingLeftovers(dir: string): string[] {
   return readdirSync(dir).filter((name) => name.includes(".staging-") || name.includes(".backup-"));
+}
+
+function treeDigest(dir: string): string {
+  const hash = createHash("sha256");
+  const walk = (current: string, prefix: string): void => {
+    const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        hash.update(`d:${rel}\n`);
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        hash.update(`f:${rel}\n`);
+        hash.update(readFileSync(full));
+      } else {
+        hash.update(`o:${rel}\n`);
+      }
+    }
+  };
+  walk(dir, "");
+  return hash.digest("hex");
 }
 
 describe("compiled CLI subprocess smoke", () => {
@@ -772,7 +795,12 @@ describe("compiled CLI subprocess smoke", () => {
     const work = join(root!, "guarded-work");
     mkdirSync(work);
     const cacheHome = join(root!, "guarded-cache-home");
-    const cached = writeCachedGithubTemplate(gigetCacheRoot(cacheHome), "net-demo/tpl", "v1", templateFiles("guarded-marker"));
+    const cached = writeCachedGithubTemplate(
+      gigetCacheRoot(cacheHome),
+      "netdemo/tpl",
+      "v1",
+      templateFiles("guarded-marker"),
+    );
 
     try {
       for (const entry of [binEntry, distEntry]) {
@@ -783,7 +811,7 @@ describe("compiled CLI subprocess smoke", () => {
         });
 
         const cachedRun = runCliGuarded(
-          ["init", `cached-app-${label}`, "--template", "github:net-demo/tpl#v1", "--offline", "--no-git"],
+          ["init", `cached-app-${label}`, "--template", "github:netdemo/tpl#v1", "--offline", "--no-git"],
           work,
           env,
           guardPath,
@@ -803,7 +831,7 @@ describe("compiled CLI subprocess smoke", () => {
         expect(readFileSync(join(work, `local-app-${label}`, "README.md"), "utf8")).toContain(`# local-app-${label}`);
 
         const missRun = runCliGuarded(
-          ["init", `miss-app-${label}`, "--template", "github:net-demo/tpl#v2", "--offline", "--no-git"],
+          ["init", `miss-app-${label}`, "--template", "github:netdemo/tpl#v2", "--offline", "--no-git"],
           work,
           env,
           guardPath,
@@ -819,6 +847,56 @@ describe("compiled CLI subprocess smoke", () => {
     } finally {
       rmSync(cached.dir, { recursive: true, force: true });
     }
+  });
+
+  it("rejects ambiguous offline cache collisions in both directions without network, target changes, or leftovers", () => {
+    const guardPath = join(root!, "collision-guard.mjs");
+    writeFileSync(guardPath, NET_GUARD_SCRIPT, "utf8");
+    const netLog = join(root!, "collision-net-guard.log");
+    const work = join(root!, "collision-work");
+    const target = join(work, "demo");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "old"), "precious-original", "utf8");
+    writeFileSync(join(target, "keep.md"), "# old sentinel\n", "utf8");
+    const before = treeDigest(target);
+    const cases = [
+      { label: "forward", cachedRepo: "qa/team-repo", request: "github:qa-team/repo#old" },
+      { label: "reverse", cachedRepo: "qa-team/repo", request: "github:qa/team-repo#old" },
+    ];
+    for (const testCase of cases) {
+      const cacheHome = join(root!, `collision-cache-${testCase.label}`);
+      const cached = writeCachedGithubTemplate(
+        gigetCacheRoot(cacheHome),
+        testCase.cachedRepo,
+        "exact",
+        templateFiles(`${testCase.label}-marker`),
+      );
+      try {
+        for (const entry of [binEntry, distEntry]) {
+          const label = entry === binEntry ? "bin" : "dist";
+          const env = makeEnv(join(root!, `collision-config-${testCase.label}-${label}`), {
+            XDG_CACHE_HOME: cacheHome,
+            SANJING_NET_GUARD_LOG: netLog,
+          });
+          const run = runCliGuarded(
+            ["init", "demo", "-t", testCase.request, "--ref", "exact", "--offline", "--no-git", "-f"],
+            work,
+            env,
+            guardPath,
+            entry,
+          );
+          expectStatus(run, 1);
+          expect(run.stderr).toContain("Cannot verify");
+          expect(run.stderr).toContain("github/qa-team-repo/exact.tar.gz");
+          expect(treeDigest(target)).toBe(before);
+          expect(readdirSync(work)).toEqual(["demo"]);
+          expect(stagingLeftovers(work)).toEqual([]);
+        }
+      } finally {
+        rmSync(cached.dir, { recursive: true, force: true });
+      }
+    }
+    expect(existsSync(netLog)).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")(

@@ -131,6 +131,124 @@ describe("createProject --offline template cache", () => {
     expect(leftovers(root!)).toEqual([]);
   });
 
+  it("rejects a cache collision from qa/team-repo when qa-team/repo is requested, even with --force", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "qa/team-repo", "exact", templateFiles("qa-team-repo-marker"));
+    repoDirs.push(cached.dir);
+    const target = join(root!, "demo");
+    mkdirSync(target);
+    writeFileSync(join(target, "old"), "precious", "utf8");
+
+    await expect(
+      createProject("demo", {
+        force: true,
+        template: "github:qa-team/repo#old",
+        ref: "exact",
+        offline: true,
+        skipGitInit: true,
+      }),
+    ).rejects.toThrow(/Cannot verify[\s\S]*github\/qa-team-repo\/exact\.tar\.gz/);
+
+    expect(readdirSync(target)).toEqual(["old"]);
+    expect(readFileSync(join(target, "old"), "utf8")).toBe("precious");
+    expect(existsSync(join(target, "README.md"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("rejects the reverse collision and cannot bless an existing ambiguous cache from the current request", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "qa-team/repo", "exact", templateFiles("qa-team-repo-marker"));
+    repoDirs.push(cached.dir);
+
+    await expect(
+      createProject("reverse-app", {
+        force: true,
+        template: "github:qa/team-repo#old",
+        ref: "exact",
+        offline: true,
+        skipGitInit: true,
+      }),
+    ).rejects.toThrow(/Cannot verify[\s\S]*github\/qa-team-repo\/exact\.tar\.gz/);
+    expect(existsSync(join(root!, "reverse-app"))).toBe(false);
+
+    await expect(
+      createProject("exact-app", {
+        force: true,
+        template: "github:qa/team-repo#exact",
+        offline: true,
+        skipGitInit: true,
+      }),
+    ).rejects.toThrow(/Cannot verify[\s\S]*github\/qa-team-repo\/exact\.tar\.gz/);
+    expect(existsSync(join(root!, "exact-app"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("rejects cache keys that collide through giget's non-alphanumeric normalization", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/my-tpl", "v1", templateFiles("dash-marker"));
+    repoDirs.push(cached.dir);
+
+    await expect(
+      createProject("dot-app", { force: true, template: "github:acme/my.tpl#v1", offline: true, skipGitInit: true }),
+    ).rejects.toThrow(/Cannot verify/);
+    expect(existsSync(join(root!, "dot-app"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("does not accept a case-variant cache entry on case-insensitive filesystems", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v1", templateFiles("v1-marker"));
+    repoDirs.push(cached.dir);
+
+    await expect(
+      createProject("case-app", { force: true, template: "github:ACME/tpl#v1", offline: true, skipGitInit: true }),
+    ).rejects.toThrow(/No cached template found for github:ACME\/tpl#v1/);
+    expect(existsSync(join(root!, "case-app"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("rejects a ref with relative path segments instead of following a normalized cache path", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "v1", templateFiles("v1-marker"));
+    repoDirs.push(cached.dir);
+
+    await expect(
+      createProject("unsafe-ref-app", {
+        force: true,
+        template: "github:acme/tpl#old",
+        ref: "x/../v1",
+        offline: true,
+        skipGitInit: true,
+      }),
+    ).rejects.toThrow(/cannot safely map ref/);
+    expect(existsSync(join(root!, "unsafe-ref-app"))).toBe(false);
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("accepts a cache entry for a canonical multi-segment branch ref", async () => {
+    const cached = writeCachedGithubTemplate(cacheRoot, "acme/tpl", "release/v1", templateFiles("branch-marker"));
+    repoDirs.push(cached.dir);
+
+    await createProject("branch-app", {
+      force: true,
+      template: "github:acme/tpl#release/v1",
+      offline: true,
+      skipGitInit: true,
+    });
+
+    expect(readFileSync(join(root!, "branch-app", "src", "main.ts"), "utf8")).toBe(
+      'export const marker = "branch-marker";\n',
+    );
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("rejects a source that cannot be mapped to a hosted provider cache entry", async () => {
+    await expect(
+      createProject("scp-app", {
+        force: true,
+        template: "git@github.com:acme/tpl.git#v1",
+        offline: true,
+        skipGitInit: true,
+      }),
+    ).rejects.toThrow(/cannot reliably map template source/);
+    expect(existsSync(join(root!, "scp-app"))).toBe(false);
+  });
+
   it("keeps an existing target directory untouched when the offline cache misses", async () => {
     const target = join(root!, "existing-app");
     mkdirSync(target);

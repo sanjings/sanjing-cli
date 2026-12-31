@@ -13,6 +13,7 @@ import { loadCatalog, printWarnings, type CatalogTemplate } from "./utils/catalo
 import { validateRef } from "./utils/git-clone.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import * as pmUtil from "./utils/pm.js";
+import { inspectOfflineCache } from "./utils/offline-cache.js";
 import { getRegistryCacheAge } from "./utils/registry.js";
 import { copyAndRenderDir, renderTemplatePlaceholders, type RenderVars } from "./utils/render.js";
 import { c, CLI_BIN_NAME, describeError, SYM } from "./utils/shared.js";
@@ -153,6 +154,43 @@ export async function createProject(projectName: string | undefined, options: In
     return console.log(
       `${c("cyan", "Dry run (no files will be created):")}\n  Catalog source:  local config + cached registry + built-in${options.offline ? " (offline, no network)" : " (no network refresh)"}\n  Project name:     ${c("green", plan.projectName)}\n  Template input:   ${plan.templateInput}\n  Resolved source:  ${src}\n  Target directory: ${plan.targetDir}\n  Overwrite status: ${plan.overwriteStatus}\n  Download channel: ${plan.downloadChannel}\n  Package manager:  ${pm}${offlineInfo}`,
     );
+  }
+  if (options.offline && resolved.kind === "remote") {
+    const cache = inspectOfflineCache(resolved.source);
+    if (cache.status === "unmappable") {
+      throw new Error(
+        r(
+          `--offline cannot reliably map template source ${resolved.source} to giget's cache (${cache.reason}). Use a hosted template source (github:/gitlab:/bitbucket:/sourcehut: like github:owner/repo#ref), pass a local template path with -t, or run without --offline.`,
+        ),
+      );
+    }
+    if (cache.status === "unsafe-ref") {
+      throw new Error(
+        r(
+          `--offline cannot safely map ref "${cache.ref}" to a cache file because it is not a plain relative ref without "."/".." segments. Use a branch/tag ref without relative path segments, pass a local template path with -t, or run without --offline.`,
+        ),
+      );
+    }
+    if (cache.status === "missing") {
+      throw new Error(
+        r(
+          `No cached template found for ${resolved.source} (offline mode). Run without --offline to download it, or pass a local template path with -t.`,
+        ),
+      );
+    }
+    if (cache.status === "ambiguous") {
+      const examples = [
+        ...new Set([
+          resolved.source,
+          ...cache.candidates.slice(0, 3).map((c) => `${cache.provider}:${c}#${cache.ref}`),
+        ]),
+      ];
+      throw new Error(
+        r(
+          `Cannot verify which template source the offline cache entry "${cache.cacheKey}" belongs to: giget's cache key is shared by multiple sources (${examples.join(", ")}). Refusing to write ${targetDir}${options.force ? " even with --force" : ""}. Run without --offline to download the template directly, or pass a local template path with -t.`,
+        ),
+      );
+    }
   }
   const parent = dirname(targetDir);
   const madeParent = !existsSync(parent);

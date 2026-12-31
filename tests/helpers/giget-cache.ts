@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 /** giget 实际使用的缓存根目录（giget 自己的 cacheDirectory 实现）：Windows 固定在系统临时目录，其余跟随 XDG_CACHE_HOME。 */
@@ -50,6 +50,7 @@ export function writeCachedGithubTemplate(
   const dir = join(cacheRoot, "github", repo.replace("/", "-"));
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${ref}.tar.gz`);
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, buildTemplateTarball(files));
   return { file, dir };
 }
