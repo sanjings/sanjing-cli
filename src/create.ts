@@ -140,6 +140,19 @@ export async function createProject(projectName: string | undefined, options: In
   if (madeParent) await mkdir(parent, { recursive: true });
   const staging = await mkdtemp(join(parent, `.${basename(targetDir)}.staging-`));
   let committed = false;
+  let backupPath: string | undefined;
+  const cleanupTemp = async (): Promise<void> => {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (backupPath && !existsSync(targetDir) && existsSync(backupPath)) {
+      await rename(backupPath, targetDir).catch(() => {});
+    }
+    if (madeParent) await rmdir(parent).catch(() => {});
+  };
+  const onSignal = (): void => {
+    void cleanupTemp().finally(() => process.exit(130));
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   const vars: RenderVars = {
     projectName: name,
     author: process.env.npm_init_author_name ?? process.env.USER ?? process.env.USERNAME ?? "unknown",
@@ -150,20 +163,28 @@ export async function createProject(projectName: string | undefined, options: In
     if (!exists) await rename(staging, targetDir);
     else {
       const backup = join(parent, `.${basename(targetDir)}.backup-${randomBytes(6).toString("hex")}`);
+      backupPath = backup;
       await rename(targetDir, backup);
       try {
         await rename(staging, targetDir);
       } catch (e) {
-        await rename(backup, targetDir).catch(() => {});
+        try {
+          await rename(backup, targetDir);
+          backupPath = undefined;
+        } catch {
+          console.error(c("red", r(`Failed to restore original directory after staging failure. Backup retained at: ${backup}`)));
+        }
         throw e;
       }
       await rm(backup, { recursive: true, force: true }).catch(() => {});
+      backupPath = undefined;
     }
     committed = true;
   } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
     if (!committed) {
-      await rm(staging, { recursive: true, force: true }).catch(() => {});
-      if (madeParent) await rmdir(parent).catch(() => {});
+      await cleanupTemp();
     }
   }
   if (options.skipGitInit !== true) {
@@ -182,8 +203,14 @@ export async function createProject(projectName: string | undefined, options: In
       stdio: "inherit",
       shell: process.platform === "win32",
     });
-    if (res.error) throw new Error(r(`Failed to run ${cmd}: ${res.error.message}`));
-    if (res.status !== 0) throw new Error(`${cmd} exited with code ${String(res.status)}`);
+    if (res.error) {
+      console.error(c("red", r(`Installation failed. Project kept at ${targetDir}. Retry: ${cmd}`)));
+      throw new Error(r(`Failed to run ${cmd}: ${res.error.message}`));
+    }
+    if (res.status !== 0) {
+      console.error(c("red", r(`Installation failed. Project kept at ${targetDir}. Retry: ${cmd}`)));
+      throw new Error(`${cmd} exited with code ${String(res.status)}`);
+    }
   }
   const next = [
     ...(options.install ? [] : [`  ${c("gray", pmUtil.formatInstallCommand(pm))}`]),
