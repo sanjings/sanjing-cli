@@ -13,7 +13,12 @@ import { loadCatalog, printWarnings, type CatalogTemplate } from "./utils/catalo
 import { validateRef } from "./utils/git-clone.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import * as pmUtil from "./utils/pm.js";
-import { inspectOfflineCache } from "./utils/offline-cache.js";
+import {
+  inspectOfflineCache,
+  promoteVerifiedCache,
+  resolveSourceIdentity,
+  verifyTarballIntegrity,
+} from "./utils/offline-cache.js";
 import { getRegistryCacheAge } from "./utils/registry.js";
 import { copyAndRenderDir, renderTemplatePlaceholders, type RenderVars } from "./utils/render.js";
 import { c, CLI_BIN_NAME, describeError, SYM } from "./utils/shared.js";
@@ -191,6 +196,13 @@ export async function createProject(projectName: string | undefined, options: In
         ),
       );
     }
+    if (cache.status === "unverified") {
+      throw new Error(
+        r(
+          `Cannot verify cached template for ${resolved.source} (offline mode): ${cache.reason}. Cache entry "${cache.cacheKey}" is not verified. Run without --offline to download the template directly, or pass a local template path with -t.`,
+        ),
+      );
+    }
   }
   const parent = dirname(targetDir);
   const madeParent = !existsSync(parent);
@@ -350,6 +362,21 @@ async function stageTemplate(
   } else {
     const auth = resolveTemplateAuth(res.source);
     const { downloadTemplate } = await import("giget");
+    const fsMod = await import("node:fs");
+    const osMod = await import("node:os");
+    const pathMod = await import("node:path");
+    const cryptoMod = await import("node:crypto");
+    const mkdtempSync = fsMod.mkdtempSync;
+    const rmSync = fsMod.rmSync;
+    const createHash = cryptoMod.createHash;
+    const readFileSync = fsMod.readFileSync;
+    const statSync = fsMod.statSync;
+    const originalXdg = process.env.XDG_CACHE_HOME;
+    let isolatedRoot: string | undefined;
+    if (!offline) {
+      isolatedRoot = mkdtempSync(pathMod.join(osMod.tmpdir(), "s-cli-giget-"));
+      process.env.XDG_CACHE_HOME = isolatedRoot;
+    }
     try {
       const dl: DownloadTemplateOptions = {
         dir: staging,
@@ -360,14 +387,45 @@ async function stageTemplate(
               registry: false,
               providers: { http: offlineHttpProvider, https: offlineHttpProvider },
             }
-          : {}),
+          : {
+              providers: { http: offlineHttpProvider, https: offlineHttpProvider },
+            }),
         ...(auth.token ? { auth: auth.token } : {}),
       };
       await loadingFn(
         () => downloadTemplate(res.source, dl),
         offline ? "Restoring cached template. Please wait..." : "Downloading template. Please wait...",
       );
+      if (!offline && isolatedRoot) {
+        const offlineCacheMod = await import("./utils/offline-cache.js");
+        const gigetCacheDirectory = offlineCacheMod.gigetCacheDirectory;
+        const isolatedCacheDir = gigetCacheDirectory();
+        const identity = resolveSourceIdentity(res.source);
+        if (!("cachePath" in identity)) {
+          throw new Error(redactSecrets(describeError(new Error("cannot resolve template source identity")), [auth.token], process.env));
+        }
+        const pathMod2 = await import("node:path");
+        const isolatedTarPath = pathMod2.resolve(isolatedCacheDir, ...identity.relativePath.split("/"));
+        verifyTarballIntegrity(isolatedTarPath);
+        const buffer = readFileSync(isolatedTarPath);
+        const hash = createHash("sha256").update(buffer).digest("hex");
+        const size = statSync(isolatedTarPath).size;
+        // restore env to original before promotion
+        process.env.XDG_CACHE_HOME = originalXdg;
+        const persistentCacheMod = await import("./utils/offline-cache.js");
+        const persistentCacheDir = persistentCacheMod.gigetCacheDirectory();
+        const persistentIdentity = { ...identity, cachePath: pathMod2.resolve(persistentCacheDir, ...identity.relativePath.split("/")) };
+        promoteVerifiedCache(isolatedTarPath, persistentIdentity, hash, size);
+      }
     } catch (e) {
+      process.env.XDG_CACHE_HOME = originalXdg;
+      if (isolatedRoot) {
+        try {
+          rmSync(isolatedRoot, { recursive: true, force: true });
+        } catch {
+          /* ignore */
+        }
+      }
       if (offline && e instanceof Error && /Tarball not found/i.test(e.message)) {
         const src = r(res.source);
         throw new Error(
@@ -377,6 +435,15 @@ async function stageTemplate(
         );
       }
       throw new Error(redactSecrets(describeError(e), [auth.token], process.env));
+    } finally {
+      process.env.XDG_CACHE_HOME = originalXdg;
+    }
+    if (isolatedRoot) {
+      try {
+        rmSync(isolatedRoot, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
     }
   }
   rewritePackageJsonName(staging, name);

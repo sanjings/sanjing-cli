@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -51,7 +52,26 @@ export function writeCachedGithubTemplate(
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${ref}.tar.gz`);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, buildTemplateTarball(files));
+  const tarball = buildTemplateTarball(files);
+  writeFileSync(file, tarball);
+  const hash = createHash("sha256").update(tarball).digest("hex");
+  const sidecar = JSON.stringify(
+    {
+      version: 1,
+      provider: "github",
+      baseUrl: "https://api.github.com",
+      repo,
+      ref,
+      subdir: "/",
+      source: `github:${repo}#${ref}`,
+      sha256: hash,
+      size: tarball.length,
+    },
+    null,
+    2,
+  );
+  writeFileSync(`${file}.meta.json`, sidecar, "utf8");
+  writeFileSync(`${file}.json`, sidecar, "utf8");
   return { file, dir };
 }
 

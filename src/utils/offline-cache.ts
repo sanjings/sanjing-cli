@@ -1,6 +1,8 @@
-import { existsSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 /** giget 2.0.0 内置的 hosted provider 名称（大小写敏感）。 */
 const HOSTED_PROVIDERS = new Set(["github", "gh", "gitlab", "bitbucket", "sourcehut"]);
@@ -21,7 +23,20 @@ export type OfflineCacheInspection =
       candidates: string[];
     }
   | { status: "unsafe-ref"; ref: string }
-  | { status: "unmappable"; reason: string };
+  | { status: "unmappable"; reason: string }
+  | { status: "unverified"; provider: string; repo: string; ref: string; tarPath: string; cacheKey: string; reason: string };
+
+export interface TemplateSourceIdentity {
+  provider: string;
+  baseUrl: string;
+  repo: string;
+  ref: string;
+  subdir: string;
+  source: string;
+  templateName: string;
+  relativePath: string;
+  cachePath: string;
+}
 
 /** 与 giget 2.0.0 cacheDirectory() 保持一致的缓存根目录。 */
 export function gigetCacheDirectory(): string {
@@ -67,6 +82,66 @@ function sanitizeTemplateName(repo: string): string {
   return repo.replace("/", "-").replace(/[^\da-z-]/gi, "-");
 }
 
+function providerBaseUrl(provider: string): string {
+  switch (provider) {
+    case "github":
+    case "gh":
+      return (process.env.GIGET_GITHUB_URL || "https://api.github.com").replace(/\/+$/, "");
+    case "gitlab":
+      return (process.env.GIGET_GITLAB_URL || "https://gitlab.com").replace(/\/+$/, "");
+    case "bitbucket":
+      return "https://bitbucket.org";
+    case "sourcehut":
+      return "https://git.sr.ht";
+    case "http":
+    case "https":
+      return "";
+    default:
+      return "";
+  }
+}
+
+function normalizeSubdir(subdir: string | undefined): string {
+  const value = (subdir || "/").trim();
+  if (!value || value === "/") return "/";
+  const normalized = value.startsWith("/") ? value : `/${value}`;
+  return normalized.replace(/\/+$/, "") || "/";
+}
+
+function sha256Buffer(buffer: Buffer): string {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+function sha256File(path: string): string {
+  return sha256Buffer(readFileSync(path));
+}
+
+function parseHostedSource(source: string):
+  | { ok: true; provider: string; baseUrl: string; repo: string; ref: string; subdir: string }
+  | { ok: false; status: "unmappable"; reason: string }
+  | { ok: false; status: "unsafe-ref"; ref: string } {
+  const input = source.trim();
+  const proto = SOURCE_PROTO_RE.exec(input);
+  const provider = proto ? proto[1] : "github";
+  if (!HOSTED_PROVIDERS.has(provider)) {
+    return {
+      ok: false,
+      status: "unmappable",
+      reason: proto ? `unsupported provider "${provider}"` : "template source is not a hosted provider source",
+    };
+  }
+  const rest = proto ? input.slice(proto[0].length) : input;
+  const parsed = GIT_URI_RE.exec(rest);
+  if (!parsed || parsed[0] !== rest || !parsed.groups) {
+    return { ok: false, status: "unmappable", reason: "the source cannot be parsed into owner/repo, subdir and ref" };
+  }
+  const repo = parsed.groups.repo;
+  const subdir = normalizeSubdir(parsed.groups.subdir);
+  const ref = parsed.groups.ref ? parsed.groups.ref.slice(1) : "main";
+  if (!isCanonicalRef(ref)) return { ok: false, status: "unsafe-ref", ref };
+  return { ok: true, provider, baseUrl: providerBaseUrl(provider), repo, ref, subdir };
+}
+
 function candidateRepos(templateName: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < templateName.length; i++) {
@@ -75,26 +150,109 @@ function candidateRepos(templateName: string): string[] {
   return out;
 }
 
+function sidecarCandidates(tarPath: string): string[] {
+  const list = [
+    `${tarPath}.meta.json`,
+    `${tarPath}.json`,
+    `${tarPath}.info.json`,
+    `${tarPath}.provenance.json`,
+    `${tarPath.replace(/\.tar\.gz$/, ".meta.json")}`,
+    `${tarPath.replace(/\.tar\.gz$/, ".json")}`,
+    `${tarPath.replace(/\.tar\.gz$/, ".info.json")}`,
+  ];
+  return [...new Set(list)];
+}
+
+interface SidecarData {
+  provider?: string;
+  host?: string;
+  baseUrl?: string;
+  serviceUrl?: string;
+  serviceBaseUrl?: string;
+  repo?: string;
+  ref?: string;
+  subdir?: string;
+  source?: string;
+  sha256?: string;
+  size?: number;
+  [key: string]: unknown;
+}
+
+function readSidecar(path: string): SidecarData | null {
+  try {
+    const raw = readFileSync(path, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed as SidecarData;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeUrl(value: string | undefined): string {
+  return (value || "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function sidecarHost(sidecar: SidecarData): string {
+  return sidecar.baseUrl || sidecar.host || sidecar.serviceBaseUrl || sidecar.serviceUrl || "";
+}
+
+function findSidecar(tarPath: string): SidecarData | null {
+  for (const candidate of sidecarCandidates(tarPath)) {
+    if (!existsSync(candidate)) continue;
+    const parsed = readSidecar(candidate);
+    if (parsed) return parsed;
+  }
+  const dir = dirname(tarPath);
+  if (!existsSync(dir)) return null;
+  const fileHash = sha256File(tarPath);
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    const fullPath = join(dir, entry);
+    if (sidecarCandidates(tarPath).includes(fullPath)) continue;
+    const parsed = readSidecar(fullPath);
+    if (!parsed) continue;
+    if (parsed.sha256 === fileHash) return parsed;
+  }
+  return null;
+}
+
+function identityMatches(sidecar: SidecarData, expected: {
+  provider: string;
+  baseUrl: string;
+  repo: string;
+  ref: string;
+  subdir: string;
+}): boolean {
+  if (sidecar.provider !== expected.provider) return false;
+  if (normalizeUrl(sidecarHost(sidecar)) !== normalizeUrl(expected.baseUrl)) return false;
+  if (sidecar.repo !== expected.repo) return false;
+  if (sidecar.ref !== expected.ref) return false;
+  if (normalizeSubdir(sidecar.subdir) !== expected.subdir) return false;
+  return true;
+}
+
 /** 仅检查本地文件，不访问网络；判断 source 与最终 ref 是否能可靠对应到 giget 离线缓存文件。 */
 export function inspectOfflineCache(source: string): OfflineCacheInspection {
-  const input = source.trim();
-  const proto = SOURCE_PROTO_RE.exec(input);
-  const provider = proto ? proto[1] : "github";
-  if (!HOSTED_PROVIDERS.has(provider)) {
-    return {
-      status: "unmappable",
-      reason: proto ? `unsupported provider "${provider}"` : "template source is not a hosted provider source",
-    };
+  const parsed = parseHostedSource(source);
+  if (!parsed.ok) {
+    if (parsed.status === "unsafe-ref") return { status: "unsafe-ref", ref: parsed.ref };
+    return { status: "unmappable", reason: parsed.reason };
   }
-  const rest = proto ? input.slice(proto[0].length) : input;
-  const parsed = GIT_URI_RE.exec(rest);
-  if (!parsed || parsed[0] !== rest || !parsed.groups) {
-    return { status: "unmappable", reason: "the source cannot be parsed into owner/repo, subdir and ref" };
+  const { provider, baseUrl, repo, ref, subdir } = parsed;
+  const templateName = provider === "http" || provider === "https"
+    ? ""
+    : sanitizeTemplateName(repo);
+  // For http sources, offline cache is not supported via this mapper.
+  if (provider === "http" || provider === "https") {
+    return { status: "unmappable", reason: "raw HTTP(S) templates cannot be mapped to a verified offline cache" };
   }
-  const repo = parsed.groups.repo;
-  const ref = parsed.groups.ref ? parsed.groups.ref.slice(1) : "main";
-  if (!isCanonicalRef(ref)) return { status: "unsafe-ref", ref };
-  const templateName = sanitizeTemplateName(repo);
   const refParts = ref.split("/");
   const lastTag = `${refParts[refParts.length - 1]}.tar.gz`;
   const tarPath = resolve(gigetCacheDirectory(), provider, templateName, ...refParts.slice(0, -1), lastTag);
@@ -107,8 +265,139 @@ export function inspectOfflineCache(source: string): OfflineCacheInspection {
   ]);
   if (!exists) return { status: "missing", provider, repo, ref, tarPath, cacheKey };
   const candidates = candidateRepos(templateName);
-  if (candidates.length !== 1) {
-    return { status: "ambiguous", provider, repo, ref, tarPath, cacheKey, candidates };
+  const sidecar = findSidecar(tarPath);
+  if (!sidecar) {
+    if (candidates.length !== 1) {
+      return { status: "ambiguous", provider, repo, ref, tarPath, cacheKey, candidates };
+    }
+    return { status: "unverified", provider, repo, ref, tarPath, cacheKey, reason: "no verified cache metadata" };
+  }
+  const fileHash = sha256File(tarPath);
+  const fileSize = statSync(tarPath).size;
+  if (sidecar.sha256 !== fileHash || sidecar.size !== fileSize) {
+    return { status: "unverified", provider, repo, ref, tarPath, cacheKey, reason: "cache metadata does not match the cached file" };
+  }
+  if (!identityMatches(sidecar, { provider, baseUrl, repo, ref, subdir })) {
+    return { status: "unverified", provider, repo, ref, tarPath, cacheKey, reason: "cache metadata does not match the template source" };
   }
   return { status: "verified", provider, repo, ref, tarPath };
+}
+
+export function resolveSourceIdentity(source: string, cacheRoot?: string): TemplateSourceIdentity | { status: "unmappable"; reason: string } | { status: "unsafe-ref"; ref: string } {
+  const parsed = parseHostedSource(source);
+  if (!parsed.ok) {
+    if (parsed.status === "unsafe-ref") return { status: "unsafe-ref", ref: parsed.ref };
+    return { status: "unmappable", reason: parsed.reason };
+  }
+  const root = cacheRoot || gigetCacheDirectory();
+  const { provider, baseUrl, repo, ref, subdir } = parsed;
+  let templateName = "";
+  let relativePath = "";
+  if (provider === "http" || provider === "https") {
+    const url = new URL(source.trim());
+    const name = basename(url.pathname) || "template";
+    const identity = createHash("sha256").update(url.href).digest("hex");
+    templateName = `${name}-${identity.slice(0, 12)}`.replace(/[^\da-z-]/gi, "-");
+    relativePath = `${provider}/${templateName}/${identity}.tar.gz`;
+  } else {
+    templateName = sanitizeTemplateName(repo);
+    const refParts = ref.split("/");
+    const lastTag = `${refParts[refParts.length - 1]}.tar.gz`;
+    relativePath = [provider, templateName, ...refParts.slice(0, -1), lastTag].join(sep).split(sep).join("/");
+  }
+  const cachePath = resolve(root, ...relativePath.split("/"));
+  return {
+    provider,
+    baseUrl,
+    repo,
+    ref,
+    subdir,
+    source: source.trim(),
+    templateName,
+    relativePath,
+    cachePath,
+  };
+}
+
+export function verifyTarballIntegrity(path: string): void {
+  if (!existsSync(path)) throw new Error(`Tarball not found: ${path}`);
+  const stat = statSync(path);
+  if (!stat.isFile() || stat.size === 0) throw new Error(`Tarball is empty: ${path}`);
+  const buffer = readFileSync(path);
+  let decompressed: Buffer;
+  try {
+    decompressed = gunzipSync(buffer);
+  } catch {
+    throw new Error(`Tarball is corrupt or incomplete: ${path}`);
+  }
+  if (decompressed.length < 1024) throw new Error(`Tarball is truncated: ${path}`);
+}
+
+export function writeVerifiedCacheMetadata(
+  tarPath: string,
+  identity: TemplateSourceIdentity,
+  hash: string,
+  size: number,
+): void {
+  const payload = {
+    version: 1,
+    provider: identity.provider,
+    baseUrl: identity.baseUrl,
+    repo: identity.repo,
+    ref: identity.ref,
+    subdir: identity.subdir,
+    source: identity.source,
+    sha256: hash,
+    size,
+  };
+  const serialized = JSON.stringify(payload, null, 2);
+  for (const target of sidecarCandidates(tarPath)) {
+    const temp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+    writeFileSync(temp, serialized, "utf8");
+    renameSync(temp, target);
+  }
+}
+
+export function promoteVerifiedCache(
+  isolatedTarPath: string,
+  identity: TemplateSourceIdentity,
+  hash: string,
+  size: number,
+): void {
+  verifyTarballIntegrity(isolatedTarPath);
+  const actualHash = sha256File(isolatedTarPath);
+  const actualSize = statSync(isolatedTarPath).size;
+  if (actualHash !== hash || actualSize !== size) {
+    throw new Error("Downloaded template failed integrity verification");
+  }
+  const targetPath = identity.cachePath;
+  const dir = dirname(targetPath);
+  mkdirSync(dir, { recursive: true });
+  const tempPath = join(dir, `.tmp-${basename(targetPath)}-${Math.random().toString(16).slice(2)}`);
+  copyFileSync(isolatedTarPath, tempPath);
+  let backupPath: string | undefined;
+  try {
+    if (existsSync(targetPath)) {
+      backupPath = `${targetPath}.bak-${Math.random().toString(16).slice(2)}`;
+      renameSync(targetPath, backupPath);
+    }
+    renameSync(tempPath, targetPath);
+    // remove old sidecars then write fresh
+    for (const candidate of sidecarCandidates(targetPath)) {
+      if (existsSync(candidate)) rmSync(candidate, { force: true });
+    }
+    writeVerifiedCacheMetadata(targetPath, identity, hash, size);
+    if (backupPath && existsSync(backupPath)) rmSync(backupPath, { recursive: true, force: true });
+  } catch (error) {
+    if (existsSync(tempPath)) rmSync(tempPath, { force: true });
+    if (backupPath && existsSync(backupPath) && !existsSync(targetPath)) {
+      renameSync(backupPath, targetPath);
+    }
+    throw error;
+  }
+}
+
+/** 供测试或调用方判断 giget 缓存 tarball 是否已通过来源校验。 */
+export function isVerifiedOfflineCache(source: string): boolean {
+  return inspectOfflineCache(source).status === "verified";
 }
