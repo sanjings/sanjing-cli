@@ -1,9 +1,10 @@
 import { execSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import type { DownloadTemplateOptions, TemplateProvider } from "giget";
 import validateNpmPackageName from "validate-npm-package-name";
 
 import type { InitOptions } from "./commander.js";
@@ -12,23 +13,54 @@ import { loadCatalog, printWarnings, type CatalogTemplate } from "./utils/catalo
 import { validateRef } from "./utils/git-clone.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import * as pmUtil from "./utils/pm.js";
+import {
+  inspectOfflineCache,
+  promoteVerifiedCache,
+  resolveSourceIdentity,
+  verifyTarballIntegrity,
+} from "./utils/offline-cache.js";
+import { getRegistryCacheAge } from "./utils/registry.js";
 import { copyAndRenderDir, renderTemplatePlaceholders, type RenderVars } from "./utils/render.js";
 import { c, CLI_BIN_NAME, describeError, SYM } from "./utils/shared.js";
 import { resolveTemplateSpec, type ResolvedTemplate } from "./utils/template-resolve.js";
 
+/** 离线模式下替换 giget 的 http/https provider，避免其解析阶段发 HEAD 请求。
+ *  用完整 URL 的稳定哈希作为身份，避免仅凭 basename + URL 前缀撞包；
+ *  元数据里保留来源 URL，便于缓存精确匹配。此 provider 不发起任何网络请求。 */
+export const offlineHttpProvider: TemplateProvider = (input) => {
+  const url = new URL(input);
+  const name = basename(url.pathname) || "template";
+  const identity = createHash("sha256").update(url.href).digest("hex");
+  return {
+    name: `${name}-${identity.slice(0, 12)}`,
+    version: identity,
+    subdir: "",
+    tar: url.href,
+    defaultDir: name,
+    url: url.href,
+  };
+};
 export const copyLocalTemplate = (src: string, dest: string): Promise<void> => copyAndRenderDir(src, dest);
 export async function createProject(projectName: string | undefined, options: InitOptions): Promise<void> {
   const r = createRedactor([], process.env);
+  if (options.offline) {
+    if (options.cloneWithGit)
+      throw new Error(r("--offline cannot be combined with --git; git templates are not cached for offline use."));
+    if (options.install)
+      throw new Error(r("--offline cannot be combined with --install; dependency installation requires network access."));
+  }
   let [name, targetDir, exists, templateInput]: [string, string, boolean, string] = ["", "", false, ""];
   let catalog: CatalogTemplate[] = [];
   try {
     if (projectName?.trim()) name = projectName.trim();
-    else {
+    else if (process.stdin.isTTY) {
       const { projectNamePrompt } = await import("./prompt.js");
       name = await projectNamePrompt((v) => {
         const res = validateNpmPackageName(v);
         return res.validForNewPackages ? "" : res.errors?.join(", ") || "Invalid npm package name";
       });
+    } else {
+      throw new Error(r("Project name is required in non-interactive mode. Pass it as the first argument."));
     }
     const check = validateNpmPackageName(name);
     if (!check.validForNewPackages) {
@@ -42,17 +74,29 @@ export async function createProject(projectName: string | undefined, options: In
     if (exists) {
       if (!statSync(targetDir).isDirectory())
         throw new Error(r(`Target path ${targetDir} exists but is not a directory`));
-      if (!options.force && !options.dryRun && !(await (await import("./prompt.js")).overwritePrompt())) {
-        return console.log(c("yellow", "\nOperation cancelled."));
+      if (!options.force && !options.dryRun) {
+        if (!process.stdin.isTTY) {
+          throw new Error(r(`Target directory ${targetDir} already exists. Use -f to overwrite.`));
+        }
+        if (!(await (await import("./prompt.js")).overwritePrompt())) {
+          return console.log(c("yellow", "\nOperation cancelled."));
+        }
       }
     }
-    const loaded = await loadCatalog({ refreshRegistry: options.dryRun ? false : !options.template });
+    const loaded = await loadCatalog({ refreshRegistry: options.dryRun || options.offline ? false : !options.template });
     catalog = loaded.templates;
-    if (!options.dryRun) printWarnings(loaded.warnings);
-    templateInput =
-      options.template !== undefined
-        ? options.template.trim()
-        : await (await import("./prompt.js")).templatePrompt(catalog);
+    if (!options.dryRun) {
+      if (options.offline) {
+        const cacheAge = getRegistryCacheAge();
+        const ageText = cacheAge ? `${cacheAge.age} (cached at ${cacheAge.fetchedAt})` : "not available";
+        console.log(c("gray", r(`Offline mode: no network access. Registry cache: ${ageText}`)));
+      }
+      printWarnings(loaded.warnings);
+    }
+    if (options.template !== undefined) templateInput = options.template.trim();
+    else if (process.stdin.isTTY)
+      templateInput = await (await import("./prompt.js")).templatePrompt(catalog);
+    else throw new Error(r("Template is required in non-interactive mode. Pass --template <source>."));
   } catch (e) {
     if (e instanceof Error && e.message === "User cancelled") return console.log(c("yellow", "\nOperation cancelled."));
     throw e;
@@ -64,16 +108,31 @@ export async function createProject(projectName: string | undefined, options: In
     resolved = { ...resolved, source: `${resolved.source.replace(/#[^#]*$/, "")}#${options.ref}` };
   }
   const useGit = resolved.kind === "remote" && (options.cloneWithGit === true || resolved.protocol === "git");
+  if (options.offline && useGit) {
+    throw new Error(
+      r("--offline cannot be used with git-protocol templates; git templates are not cached for offline use."),
+    );
+  }
+  if (options.offline && resolved.kind === "remote" && /^https?:/i.test(resolved.source)) {
+    throw new Error(
+      r(
+        "--offline cannot be used with raw HTTP(S) template URLs; they cannot be mapped to the offline cache reliably. Run once online, or use a hosted template (github:/gitlab:/...) or a local path.",
+      ),
+    );
+  }
   if (options.dryRun) {
     const pm =
       resolved.kind === "local"
         ? pmUtil.resolveProjectStartHint(resolved.absolutePath).packageManager
         : pmUtil.detectPackageManager(process.env);
     const src = r(resolved.kind === "remote" ? resolved.source : resolved.absolutePath);
+    const cacheAge = options.offline ? getRegistryCacheAge() : undefined;
     const plan = {
       dryRun: true,
       projectName: r(name),
-      catalogSource: "local config + cached registry + built-in templates (no network refresh in dry-run)",
+      catalogSource: options.offline
+        ? "local config + cached registry + built-in templates (offline mode, no network access)"
+        : "local config + cached registry + built-in templates (no network refresh in dry-run)",
       templateInput: r(templateInput),
       resolvedTemplate: {
         kind: resolved.kind,
@@ -85,41 +144,164 @@ export async function createProject(projectName: string | undefined, options: In
       force: options.force === true,
       downloadChannel: useGit ? "git" : "giget",
       packageManager: pm,
+      ...(options.offline
+        ? {
+            offline: true,
+            registryCacheAge: cacheAge?.age ?? null,
+            registryCacheFetchedAt: cacheAge?.fetchedAt ?? null,
+          }
+        : {}),
     };
     if (options.json) return console.log(JSON.stringify(plan, null, 2));
+    const offlineInfo = options.offline
+      ? `\n  Offline mode:     enabled (no network access)\n  Registry cache:   ${cacheAge ? `${cacheAge.age} (${cacheAge.fetchedAt})` : "not available"}`
+      : "";
     return console.log(
-      `${c("cyan", "Dry run (no files will be created):")}\n  Catalog source:  local config + cached registry + built-in (no network refresh)\n  Project name:     ${c("green", plan.projectName)}\n  Template input:   ${plan.templateInput}\n  Resolved source:  ${src}\n  Target directory: ${plan.targetDir}\n  Overwrite status: ${plan.overwriteStatus}\n  Download channel: ${plan.downloadChannel}\n  Package manager:  ${pm}`,
+      `${c("cyan", "Dry run (no files will be created):")}\n  Catalog source:  local config + cached registry + built-in${options.offline ? " (offline, no network)" : " (no network refresh)"}\n  Project name:     ${c("green", plan.projectName)}\n  Template input:   ${plan.templateInput}\n  Resolved source:  ${src}\n  Target directory: ${plan.targetDir}\n  Overwrite status: ${plan.overwriteStatus}\n  Download channel: ${plan.downloadChannel}\n  Package manager:  ${pm}${offlineInfo}`,
     );
+  }
+  if (options.offline && resolved.kind === "remote") {
+    const cache = inspectOfflineCache(resolved.source);
+    if (cache.status === "unmappable") {
+      throw new Error(
+        r(
+          `--offline cannot reliably map template source ${resolved.source} to giget's cache (${cache.reason}). Use a hosted template source (github:/gitlab:/bitbucket:/sourcehut: like github:owner/repo#ref), pass a local template path with -t, or run without --offline.`,
+        ),
+      );
+    }
+    if (cache.status === "unsafe-ref") {
+      throw new Error(
+        r(
+          `--offline cannot safely map ref "${cache.ref}" to a cache file because it is not a plain relative ref without "."/".." segments. Use a branch/tag ref without relative path segments, pass a local template path with -t, or run without --offline.`,
+        ),
+      );
+    }
+    if (cache.status === "missing") {
+      throw new Error(
+        r(
+          `No cached template found for ${resolved.source} (offline mode). Run without --offline to download it, or pass a local template path with -t.`,
+        ),
+      );
+    }
+    if (cache.status === "ambiguous") {
+      const examples = [
+        ...new Set([
+          resolved.source,
+          ...cache.candidates.slice(0, 3).map((c) => `${cache.provider}:${c}#${cache.ref}`),
+        ]),
+      ];
+      throw new Error(
+        r(
+          `Cannot verify which template source the offline cache entry "${cache.cacheKey}" belongs to: giget's cache key is shared by multiple sources (${examples.join(", ")}). Refusing to write ${targetDir}${options.force ? " even with --force" : ""}. Run without --offline to download the template directly, or pass a local template path with -t.`,
+        ),
+      );
+    }
+    if (cache.status === "unverified") {
+      throw new Error(
+        r(
+          `Cannot verify cached template for ${resolved.source} (offline mode): ${cache.reason}. Cache entry "${cache.cacheKey}" is not verified. Run without --offline to download the template directly, or pass a local template path with -t.`,
+        ),
+      );
+    }
   }
   const parent = dirname(targetDir);
   const madeParent = !existsSync(parent);
   if (madeParent) await mkdir(parent, { recursive: true });
   const staging = await mkdtemp(join(parent, `.${basename(targetDir)}.staging-`));
   let committed = false;
+  let stagedTargetPlaced = false;
+  let backupPath: string | undefined;
+  let interruptedCode: number | undefined;
+  let cleanupPromise: Promise<void> | undefined;
+  /** 串行化目录改动：信号清理与主流程的 rename/rm 不并发操作同一目录。 */
+  let dirQueue: Promise<void> = Promise.resolve();
+  const runExclusive = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = dirQueue.then(task, task);
+    dirQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  const assertActive = (): void => {
+    if (interruptedCode !== undefined) throw new Error("Interrupted");
+  };
+  const restoreBackup = async (): Promise<void> => {
+    if (!backupPath || !existsSync(backupPath)) return;
+    if (existsSync(targetDir)) {
+      if (!stagedTargetPlaced) {
+        console.error(c("red", r(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+        return;
+      }
+      await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      if (existsSync(targetDir)) {
+        console.error(c("red", r(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+        return;
+      }
+    }
+    try {
+      await rename(backupPath, targetDir);
+      backupPath = undefined;
+    } catch {
+      console.error(c("red", r(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+    }
+  };
+  const cleanupTemp = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = runExclusive(async () => {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+      await restoreBackup();
+      if (madeParent) await rmdir(parent).catch(() => {});
+    });
+    return cleanupPromise;
+  };
+  const requestShutdown = (code: number): void => {
+    if (interruptedCode !== undefined) return;
+    interruptedCode = code;
+    void cleanupTemp().finally(() => process.exit(code));
+  };
+  const onSigint = (): void => requestShutdown(130);
+  const onSigterm = (): void => requestShutdown(143);
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
   const vars: RenderVars = {
     projectName: name,
     author: process.env.npm_init_author_name ?? process.env.USER ?? process.env.USERNAME ?? "unknown",
     year: String(new Date().getFullYear()),
   };
   try {
-    await stageTemplate(resolved, staging, useGit, vars, name);
-    if (!exists) await rename(staging, targetDir);
-    else {
-      const backup = join(parent, `.${basename(targetDir)}.backup-${randomBytes(6).toString("hex")}`);
-      await rename(targetDir, backup);
-      try {
+    await stageTemplate(resolved, staging, useGit, vars, name, options.offline === true, r);
+    assertActive();
+    if (!exists) {
+      await runExclusive(async () => {
+        assertActive();
         await rename(staging, targetDir);
-      } catch (e) {
-        await rename(backup, targetDir).catch(() => {});
-        throw e;
-      }
-      await rm(backup, { recursive: true, force: true }).catch(() => {});
+        stagedTargetPlaced = true;
+      });
+    } else {
+      const backup = join(parent, `.${basename(targetDir)}.backup-${randomBytes(6).toString("hex")}`);
+      await runExclusive(async () => {
+        assertActive();
+        backupPath = backup;
+        await rename(targetDir, backup);
+      });
+      await runExclusive(async () => {
+        assertActive();
+        await rename(staging, targetDir);
+        stagedTargetPlaced = true;
+      });
+      await runExclusive(async () => {
+        assertActive();
+        if (backupPath && existsSync(backupPath)) await rm(backupPath, { recursive: true, force: true }).catch(() => {});
+        backupPath = undefined;
+      });
     }
     committed = true;
   } finally {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
     if (!committed) {
-      await rm(staging, { recursive: true, force: true }).catch(() => {});
-      if (madeParent) await rmdir(parent).catch(() => {});
+      await cleanupTemp();
     }
   }
   if (options.skipGitInit !== true) {
@@ -138,8 +320,14 @@ export async function createProject(projectName: string | undefined, options: In
       stdio: "inherit",
       shell: process.platform === "win32",
     });
-    if (res.error) throw new Error(r(`Failed to run ${cmd}: ${res.error.message}`));
-    if (res.status !== 0) throw new Error(`${cmd} exited with code ${String(res.status)}`);
+    if (res.error) {
+      console.error(c("red", r(`Installation failed. Project kept at ${targetDir}. Retry: ${cmd}`)));
+      throw new Error(r(`Failed to run ${cmd}: ${res.error.message}`));
+    }
+    if (res.status !== 0) {
+      console.error(c("red", r(`Installation failed. Project kept at ${targetDir}. Retry: ${cmd}`)));
+      throw new Error(`${cmd} exited with code ${String(res.status)}`);
+    }
   }
   const next = [
     ...(options.install ? [] : [`  ${c("gray", pmUtil.formatInstallCommand(pm))}`]),
@@ -155,6 +343,8 @@ async function stageTemplate(
   useGit: boolean,
   vars: RenderVars,
   name: string,
+  offline: boolean,
+  r: (text: string) => string,
 ): Promise<void> {
   const { loadingFn } = await import("./utils/loading.js");
   if (res.kind === "local") {
@@ -172,10 +362,166 @@ async function stageTemplate(
   } else {
     const auth = resolveTemplateAuth(res.source);
     const { downloadTemplate } = await import("giget");
+    const fsMod = await import("node:fs");
+    const pathMod = await import("node:path");
+    const cryptoMod = await import("node:crypto");
+    const offlineCacheMod = await import("./utils/offline-cache.js");
+    const rmSync = fsMod.rmSync;
+    const readFileSync = fsMod.readFileSync;
+    const statSync = fsMod.statSync;
+    const createHash = cryptoMod.createHash;
+    const resolvePath = (...parts: string[]) => pathMod.resolve(...parts);
+    const gigetCacheDirectory = () => offlineCacheMod.gigetCacheDirectory();
+    const HOSTED_PROVIDERS = new Set(["github", "gh", "gitlab", "bitbucket", "sourcehut"]);
+    const protoMatch = res.source.match(/^([\w-.]+):/);
+    const providerName = protoMatch ? protoMatch[1] : "github";
+    const isHosted = HOSTED_PROVIDERS.has(providerName);
+    const isolationKey = !offline && isHosted ? cryptoMod.randomBytes(8).toString("hex") : "";
+    let isolatedTemplateName = "";
+    let isolatedVersion = "";
+    type HostedTemplateInfo = {
+      name: string;
+      version?: string;
+      subdir?: string;
+      tar: string;
+      url?: string;
+      defaultDir?: string;
+      headers?: Record<string, string | undefined>;
+    };
+    const makeHostedProvider = (base: (this: void, input: string, options: { auth?: string }) => HostedTemplateInfo) => {
+      return (input: string, options: { auth?: string }) => {
+        const info = base(input, options);
+        const sanitized = String(info.name || "template").replace(/[^\da-z-]/gi, "-");
+        isolatedTemplateName = sanitized;
+        isolatedVersion = `${info.version || info.name || "template"}-${isolationKey}`;
+        return { ...info, version: isolatedVersion };
+      };
+    };
+    const githubBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      const githubAPIURL = process.env.GIGET_GITHUB_URL || "https://api.github.com";
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: {
+          Authorization: options.auth ? `Bearer ${options.auth}` : void 0,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        url: `${githubAPIURL.replace("api.github.com", "github.com")}/${parsed.repo}/tree/${parsed.ref}${parsed.subdir}`,
+        tar: `${githubAPIURL}/repos/${parsed.repo}/tarball/${parsed.ref}`,
+      };
+    };
+    const gitlabBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      const gitlab2 = process.env.GIGET_GITLAB_URL || "https://gitlab.com";
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: {
+          authorization: options.auth ? `Bearer ${options.auth}` : void 0,
+          "sec-fetch-mode": "same-origin",
+        },
+        url: `${gitlab2}/${parsed.repo}/tree/${parsed.ref}${parsed.subdir}`,
+        tar: `${gitlab2}/${parsed.repo}/-/archive/${parsed.ref}.tar.gz`,
+      };
+    };
+    const bitbucketBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: { authorization: options.auth ? `Bearer ${options.auth}` : void 0 },
+        url: `https://bitbucket.com/${parsed.repo}/src/${parsed.ref}${parsed.subdir}`,
+        tar: `https://bitbucket.org/${parsed.repo}/get/${parsed.ref}.tar.gz`,
+      };
+    };
+    const sourcehutBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: { authorization: options.auth ? `Bearer ${options.auth}` : void 0 },
+        url: `https://git.sr.ht/~${parsed.repo}/tree/${parsed.ref}/item${parsed.subdir}`,
+        tar: `https://git.sr.ht/~${parsed.repo}/archive/${parsed.ref}.tar.gz`,
+      };
+    };
+    const parseGitUri = (input: string) => {
+      const match = input.match(/^([\w.-]+\/[\w.-]+)([^#]+)?(#[\w./@-]+)?$/);
+      const repo = match ? match[1] : input;
+      const subdir = match && match[2] ? match[2] : "/";
+      const ref = match && match[3] ? match[3].slice(1) : "main";
+      return { repo, subdir, ref };
+    };
+    const baseMap: Record<string, (input: string, options: { auth?: string }) => HostedTemplateInfo> = {
+      github: githubBase,
+      gh: githubBase,
+      gitlab: gitlabBase,
+      bitbucket: bitbucketBase,
+      sourcehut: sourcehutBase,
+    };
+    const providers = !offline && isHosted
+      ? Object.fromEntries(
+          Object.keys(baseMap).map((key) => [key, makeHostedProvider(baseMap[key])]),
+        )
+      : undefined;
     try {
-      const dl = { dir: staging, force: true, ...(auth.token ? { auth: auth.token } : {}) };
-      await loadingFn(() => downloadTemplate(res.source, dl), "Downloading template. Please wait...");
+      const dl: DownloadTemplateOptions = {
+        dir: staging,
+        force: true,
+        ...(offline ? { offline: true, registry: false } : {}),
+        ...(providers ? { providers } : {}),
+        ...(auth.token ? { auth: auth.token } : {}),
+      };
+      await loadingFn(
+        () => downloadTemplate(res.source, dl),
+        offline ? "Restoring cached template. Please wait..." : "Downloading template. Please wait...",
+      );
+      if (!offline && isHosted) {
+        const identity = resolveSourceIdentity(res.source);
+        if (!("cachePath" in identity)) {
+          throw new Error(redactSecrets(describeError(new Error("cannot resolve template source identity")), [auth.token], process.env));
+        }
+        const isolatedTarPath = resolvePath(
+          gigetCacheDirectory(),
+          providerName,
+          isolatedTemplateName,
+          `${isolatedVersion}.tar.gz`,
+        );
+        verifyTarballIntegrity(isolatedTarPath);
+        const buffer = readFileSync(isolatedTarPath);
+        const hash = createHash("sha256").update(buffer).digest("hex");
+        const size = statSync(isolatedTarPath).size;
+        const persistentIdentity = { ...identity, cachePath: resolvePath(gigetCacheDirectory(), ...identity.relativePath.split("/")) };
+        promoteVerifiedCache(isolatedTarPath, persistentIdentity, hash, size);
+        try {
+          rmSync(isolatedTarPath, { force: true });
+          rmSync(`${isolatedTarPath}.json`, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
     } catch (e) {
+      if (!offline && isHosted && isolatedTemplateName) {
+        try {
+          rmSync(resolvePath(gigetCacheDirectory(), providerName, isolatedTemplateName, `${isolatedVersion}.tar.gz`), { force: true });
+          rmSync(resolvePath(gigetCacheDirectory(), providerName, isolatedTemplateName, `${isolatedVersion}.tar.gz.json`), { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+      if (offline && e instanceof Error && /Tarball not found/i.test(e.message)) {
+        const src = r(res.source);
+        throw new Error(
+          r(
+            `No cached template found for ${src} (offline mode). Run without --offline to download it, or pass a local template path with -t.`,
+          ),
+        );
+      }
       throw new Error(redactSecrets(describeError(e), [auth.token], process.env));
     }
   }

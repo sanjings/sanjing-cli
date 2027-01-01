@@ -4,7 +4,13 @@ import { c, pkgForNotifier, SYM } from "./utils/shared.js";
 
 const SILENT = new Set(["No command provided", "Invalid command", "User cancelled"]);
 function scheduleUpdateCheck(action: CliAction): void {
-  if (("json" in action && action.json) || !process.stdout.isTTY || process.env.NO_UPDATE_NOTIFIER || process.env.CI)
+  if (
+    ("json" in action && action.json) ||
+    (action.type === "init" && action.options.offline === true) ||
+    !process.stdout.isTTY ||
+    process.env.NO_UPDATE_NOTIFIER ||
+    process.env.CI
+  )
     return;
   setImmediate(() => {
     void import("update-notifier")

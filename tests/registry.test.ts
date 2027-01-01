@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   fetchRegistryTemplates,
+  formatRegistryCacheAge,
+  getRegistryCacheAge,
   inspectRegistryCache,
   loadRegistryTemplates,
   readRegistryCache,
@@ -201,5 +203,23 @@ describe("registry cache and offline fallback", () => {
       status: "valid",
       cache: { url: REGISTRY_URL, templates: [{ name: "team-tpl", source: "github:acme/team-tpl" }] },
     });
+  });
+
+  it("formats cache age for offline output and matches only the configured URL", () => {
+    const now = Date.parse("2026-01-01T01:00:30.000Z");
+    expect(formatRegistryCacheAge("2026-01-01T01:00:00.000Z", now)).toBe("30 seconds ago");
+    expect(formatRegistryCacheAge("2026-01-01T00:59:30.000Z", now)).toBe("1 minute ago");
+    expect(formatRegistryCacheAge("2025-12-31T23:00:30.000Z", now)).toBe("2 hours ago");
+    expect(formatRegistryCacheAge("not-a-date", now)).toBeUndefined();
+
+    const env = makeEnv();
+    expect(getRegistryCacheAge(env, now)).toBeUndefined();
+    writeRegistryCache({ url: REGISTRY_URL, fetchedAt: "2026-01-01T01:00:00.000Z", templates: [] }, env);
+    expect(getRegistryCacheAge(env, now)).toEqual({
+      url: REGISTRY_URL,
+      fetchedAt: "2026-01-01T01:00:00.000Z",
+      age: "30 seconds ago",
+    });
+    expect(getRegistryCacheAge({ ...env, SANJING_CLI_REGISTRY: "https://example.com/other.json" }, now)).toBeUndefined();
   });
 });

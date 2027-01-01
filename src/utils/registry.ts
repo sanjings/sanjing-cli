@@ -65,6 +65,36 @@ export const readRegistryCache = (env: NodeJS.ProcessEnv = process.env): Registr
   const r = inspectRegistryCache(env);
   return r.status === "valid" ? r.cache : undefined;
 };
+export interface RegistryCacheAge {
+  url: string;
+  fetchedAt: string;
+  age: string;
+}
+/** 将 fulfilled 时间格式化为人类可读的相对年龄；无硬过期判断。 */
+export function formatRegistryCacheAge(fetchedAt: string, now = Date.now()): string | undefined {
+  const time = Date.parse(fetchedAt);
+  if (!Number.isFinite(time)) return undefined;
+  const seconds = Math.max(0, Math.floor((now - time) / 1000));
+  if (seconds < 60) return `${String(seconds)} second${seconds === 1 ? "" : "s"} ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${String(minutes)} minute${minutes === 1 ? "" : "s"} ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${String(hours)} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.floor(hours / 24);
+  return `${String(days)} day${days === 1 ? "" : "s"} ago`;
+}
+/** 当前配置的 registry 命中同 URL 缓存时返回缓存年龄；否则返回 undefined。 */
+export function getRegistryCacheAge(
+  env: NodeJS.ProcessEnv = process.env,
+  now = Date.now(),
+): RegistryCacheAge | undefined {
+  const url = resolveRegistryUrl(env);
+  if (!url) return undefined;
+  const cache = readRegistryCache(env);
+  if (!cache || cache.url !== url) return undefined;
+  const age = formatRegistryCacheAge(cache.fetchedAt, now);
+  return age ? { url: cache.url, fetchedAt: cache.fetchedAt, age } : undefined;
+}
 export const writeRegistryCache = (cache: RegistryCache, env: NodeJS.ProcessEnv = process.env): void =>
   writeFileAtomicSync(getRegistryCachePath(env), `${JSON.stringify(cache, null, 2)}\n`);
 export async function fetchRegistryTemplates(
