@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { redactSecrets } from "./auth.js";
+import { c } from "./shared.js";
 import { gunzipSync } from "node:zlib";
 
 /** giget 2.0.0 内置的 hosted provider 名称（大小写敏感）。 */
@@ -181,8 +183,31 @@ function readSidecar(path: string): SidecarData | null {
   }
 }
 
+function redactCredentials(value: string): string {
+  let out = value.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, "$1***@");
+  out = out.replace(/([?&])([^=&#\s"'<>]+)=([^&#\s"<>]+)/g, (m, p, k) => {
+    const key = String(k).toLowerCase().replace(/[-_]/g, "");
+    const sensitive = new Set(["accesstoken","token","privatetoken","refreshtoken","idtoken","apikey","key","secret","clientsecret","secretkey","privatekey","password","passwd","pwd","passphrase","auth","authorization","credential","credentials","signature","sig","sessiontoken","bearertoken"]);
+    return sensitive.has(key) ? `${p}${k}=***` : m;
+  });
+  return out;
+}
+
 function normalizeUrl(value: string | undefined): string {
-  return (value || "").trim().replace(/\/+$/, "");
+  const raw = redactCredentials((value || "").trim());
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    const protocol = url.protocol.toLowerCase();
+    const host = url.hostname.toLowerCase();
+    let port = url.port;
+    if ((protocol === "http:" && port === "80") || (protocol === "https:" && port === "443")) port = "";
+    const origin = port ? `${protocol}//${host}:${port}` : `${protocol}//${host}`;
+    const path = url.pathname.replace(/\/+$/, "");
+    return `${origin}${path === "/" ? "" : path}${url.search}${url.hash}`.replace(/\/+$/, "");
+  } catch {
+    return raw.replace(/\/+$/, "");
+  }
 }
 
 function sidecarHost(sidecar: SidecarData): string {
@@ -209,7 +234,6 @@ function identityMatches(sidecar: SidecarData, expected: {
   if (normalizeUrl(sidecarHost(sidecar)) !== normalizeUrl(expected.baseUrl)) return false;
   if (sidecar.repo !== expected.repo) return false;
   if (sidecar.ref !== expected.ref) return false;
-  if (normalizeSubdir(sidecar.subdir) !== expected.subdir) return false;
   return true;
 }
 
@@ -269,7 +293,8 @@ export function resolveSourceIdentity(source: string, cacheRoot?: string): Templ
   let templateName = "";
   let relativePath = "";
   if (provider === "http" || provider === "https") {
-    const url = new URL(source.trim());
+    const normalizedSource = normalizeUrl(source.trim());
+    const url = new URL(normalizedSource || source.trim());
     const name = basename(url.pathname) || "template";
     const identity = createHash("sha256").update(url.href).digest("hex");
     templateName = `${name}-${identity.slice(0, 12)}`.replace(/[^\da-z-]/gi, "-");
@@ -283,11 +308,11 @@ export function resolveSourceIdentity(source: string, cacheRoot?: string): Templ
   const cachePath = resolve(root, ...relativePath.split("/"));
   return {
     provider,
-    baseUrl,
+    baseUrl: redactCredentials(baseUrl),
     repo,
     ref,
     subdir,
-    source: source.trim(),
+    source: redactCredentials(source.trim()),
     templateName,
     relativePath,
     cachePath,
@@ -317,11 +342,11 @@ export function writeVerifiedCacheMetadata(
   const payload = {
     version: 1,
     provider: identity.provider,
-    baseUrl: identity.baseUrl,
+    baseUrl: redactCredentials(identity.baseUrl),
     repo: identity.repo,
     ref: identity.ref,
     subdir: identity.subdir,
-    source: identity.source,
+    source: redactCredentials(identity.source),
     sha256: hash,
     size,
   };
@@ -355,32 +380,53 @@ export function promoteVerifiedCache(
     throw new Error("Downloaded template failed integrity verification");
   }
   const targetPath = identity.cachePath;
+  const targetMetaPath = `${targetPath}.meta.json`;
   const dir = dirname(targetPath);
   mkdirSync(dir, { recursive: true });
-  const tempPath = join(dir, `.tmp-${basename(targetPath)}-${Math.random().toString(16).slice(2)}`);
-  copyFileSync(isolatedTarPath, tempPath);
-  let backupPath: string | undefined;
+  const suffix = randomBytes(6).toString("hex");
+  const tempPath = join(dir, `.tmp-${basename(targetPath)}-${suffix}`);
+  const backupPath = `${targetPath}.bak-${suffix}`;
+  const backupMetaPath = `${targetMetaPath}.bak-${suffix}`;
   let committed = false;
+  let metadataWritten = false;
   try {
+    copyFileSync(isolatedTarPath, tempPath);
+    let hasBackup = false;
     if (existsSync(targetPath)) {
-      backupPath = `${targetPath}.bak-${Math.random().toString(16).slice(2)}`;
       renameSync(targetPath, backupPath);
+      hasBackup = true;
+      if (existsSync(targetMetaPath)) renameSync(targetMetaPath, backupMetaPath);
     }
     renameSync(tempPath, targetPath);
     committed = true;
     writeVerifiedCacheMetadata(targetPath, identity, hash, size);
-    if (backupPath && existsSync(backupPath)) rmSync(backupPath, { recursive: true, force: true });
+    metadataWritten = true;
+    if (hasBackup) {
+      if (existsSync(backupPath)) rmSync(backupPath, { recursive: true, force: true });
+      if (existsSync(backupMetaPath)) rmSync(backupMetaPath, { recursive: true, force: true });
+    }
   } catch (error) {
     if (existsSync(tempPath)) rmSync(tempPath, { force: true });
     if (committed && existsSync(targetPath)) {
-      rmSync(targetPath, { force: true });
+      rmSync(targetPath, { recursive: true, force: true });
     }
-    if (backupPath && existsSync(backupPath) && !existsSync(targetPath)) {
+    if (metadataWritten && existsSync(targetMetaPath)) {
+      rmSync(targetMetaPath, { force: true });
+    }
+    // Restore old package + dedicated metadata as a pair when possible.
+    if (existsSync(backupPath) && !existsSync(targetPath)) {
       try {
         renameSync(backupPath, targetPath);
+        if (existsSync(backupMetaPath) && !existsSync(targetMetaPath)) {
+          renameSync(backupMetaPath, targetMetaPath);
+        }
+        committed = false;
       } catch {
-        /* keep backup */
+        console.error(c("red", redactSecrets(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
       }
+    } else if (existsSync(backupPath) && existsSync(targetPath)) {
+      // target already restored or partial; keep backup
+      console.error(c("red", redactSecrets(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
     }
     throw error;
   }
