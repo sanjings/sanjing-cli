@@ -10,10 +10,10 @@ describe("resolveTemplateSpec", () => {
   const builtins = builtinCatalog();
 
   it("matches built-in by display name", () => {
-    const r = resolveTemplateSpec("vue2-element", cwd, builtins);
+    const r = resolveTemplateSpec("vue3-element-admin", cwd, builtins);
     expect(r).toEqual({
       kind: "remote",
-      source: "github:sanjings/vue2-template",
+      source: "github:sanjings/vue3-element-admin",
     });
   });
 
