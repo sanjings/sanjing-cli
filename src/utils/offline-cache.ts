@@ -183,18 +183,8 @@ function readSidecar(path: string): SidecarData | null {
   }
 }
 
-function redactCredentials(value: string): string {
-  let out = value.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, "$1***@");
-  out = out.replace(/([?&])([^=&#\s"'<>]+)=([^&#\s"<>]+)/g, (m, p, k) => {
-    const key = String(k).toLowerCase().replace(/[-_]/g, "");
-    const sensitive = new Set(["accesstoken","token","privatetoken","refreshtoken","idtoken","apikey","key","secret","clientsecret","secretkey","privatekey","password","passwd","pwd","passphrase","auth","authorization","credential","credentials","signature","sig","sessiontoken","bearertoken"]);
-    return sensitive.has(key) ? `${p}${k}=***` : m;
-  });
-  return out;
-}
-
 function normalizeUrl(value: string | undefined): string {
-  const raw = redactCredentials((value || "").trim());
+  const raw = redactSecrets((value || "").trim());
   if (!raw) return "";
   try {
     const url = new URL(raw);
@@ -308,11 +298,11 @@ export function resolveSourceIdentity(source: string, cacheRoot?: string): Templ
   const cachePath = resolve(root, ...relativePath.split("/"));
   return {
     provider,
-    baseUrl: redactCredentials(baseUrl),
+    baseUrl: redactSecrets(baseUrl),
     repo,
     ref,
     subdir,
-    source: redactCredentials(source.trim()),
+    source: redactSecrets(source.trim()),
     templateName,
     relativePath,
     cachePath,
@@ -342,17 +332,17 @@ export function writeVerifiedCacheMetadata(
   const payload = {
     version: 1,
     provider: identity.provider,
-    baseUrl: redactCredentials(identity.baseUrl),
+    baseUrl: redactSecrets(identity.baseUrl),
     repo: identity.repo,
     ref: identity.ref,
     subdir: identity.subdir,
-    source: redactCredentials(identity.source),
+    source: redactSecrets(identity.source),
     sha256: hash,
     size,
   };
   const serialized = JSON.stringify(payload, null, 2);
   for (const target of sidecarCandidates(tarPath)) {
-    const temp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
+    const temp = `${target}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
     try {
       writeFileSync(temp, serialized, "utf8");
       renameSync(temp, target);
@@ -422,11 +412,13 @@ export function promoteVerifiedCache(
         }
         committed = false;
       } catch {
-        console.error(c("red", redactSecrets(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+        /* reported below from the backups that still exist */
       }
-    } else if (existsSync(backupPath) && existsSync(targetPath)) {
-      // target already restored or partial; keep backup
-      console.error(c("red", redactSecrets(`Failed to restore original directory. Backup retained at: ${backupPath}`)));
+    }
+    for (const retained of [backupPath, backupMetaPath]) {
+      if (existsSync(retained)) {
+        console.error(c("red", redactSecrets(`Failed to restore original cache. Backup retained at: ${retained}`)));
+      }
     }
     throw error;
   }
