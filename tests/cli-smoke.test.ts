@@ -1,13 +1,19 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { gigetCacheRoot, templateFiles, writeCachedGithubTemplate } from "./helpers/giget-cache.js";
+import {
+  buildTemplateTarball,
+  gigetCacheRoot,
+  templateFiles,
+  writeCachedGithubTemplate,
+} from "./helpers/giget-cache.js";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const binEntry = join(repoRoot, "bin", "cmd");
@@ -898,6 +904,125 @@ describe("compiled CLI subprocess smoke", () => {
     }
     expect(existsSync(netLog)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "downloads three built-in templates from an empty cache through the real CLI and reuses them offline in fresh processes without network",
+    async () => {
+      const builtins = [
+        { name: "vue2-element", repo: "sanjings/vue2-template", marker: "vue2-first-download" },
+        { name: "vue3-element-admin", repo: "sanjings/vue3-element-admin", marker: "vue3-first-download" },
+        { name: "uni-ts", repo: "sanjings/uni-vscode-ts-template", marker: "uni-first-download" },
+      ] as const;
+      const tarballs = new Map(builtins.map((b) => [b.repo, buildTemplateTarball(templateFiles(b.marker))]));
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const match = /^\/repos\/([^/]+\/[^/]+)\/tarball\/.+$/.exec(url.pathname);
+        const repo = match?.[1];
+        const body = repo ? tarballs.get(repo) : undefined;
+        if (!body) {
+          res.writeHead(404);
+          res.end("not found");
+          return;
+        }
+        if (req.method === "HEAD") {
+          res.writeHead(200, { etag: `"etag-${repo}"` });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "application/gzip",
+          "content-length": String(body.length),
+        });
+        res.end(body);
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("test server did not expose a TCP address");
+      const serverUrl = `http://127.0.0.1:${address.port}`;
+      const home = join(root!, "builtin-home");
+      const work = join(root!, "builtin-work");
+      mkdirSync(home);
+      mkdirSync(work);
+      const expectedCacheRoot = join(home, ".cache", "giget");
+      try {
+        expect(existsSync(expectedCacheRoot)).toBe(false);
+        for (const [index, b] of builtins.entries()) {
+          const env = makeEnv(join(root!, `builtin-config-${index}`), {
+            HOME: home,
+            USERPROFILE: home,
+            GIGET_GITHUB_URL: serverUrl,
+          });
+          delete env.XDG_CACHE_HOME;
+          const result = await spawnCliPrefixed(
+            ["init", `online-${index}`, "-t", b.name, "--no-git", "--force"],
+            work,
+            env,
+            undefined,
+            30000,
+          ).done;
+          expectStatus(result, 0);
+          expect(readFileSync(join(work, `online-${index}`, "README.md"), "utf8")).toContain(b.marker);
+          const tarPath = join(expectedCacheRoot, "github", b.repo.replace("/", "-"), "main.tar.gz");
+          expect(existsSync(tarPath), `downloaded cache for ${b.name}`).toBe(true);
+          expect(existsSync(`${tarPath}.meta.json`), `generated provenance for ${b.name}`).toBe(true);
+          const meta = JSON.parse(readFileSync(`${tarPath}.meta.json`, "utf8")) as {
+            provider: string;
+            repo: string;
+            ref: string;
+          };
+          expect(meta.provider).toBe("github");
+          expect(meta.repo).toBe(b.repo);
+          expect(meta.ref).toBe("main");
+        }
+        expect(readdirSync(work).sort()).toEqual(["online-0", "online-1", "online-2"]);
+        const cacheDigestBefore = treeDigest(expectedCacheRoot);
+
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+
+        const guardPath = join(root!, "builtin-net-guard.mjs");
+        writeFileSync(guardPath, NET_GUARD_SCRIPT, "utf8");
+        const netLog = join(root!, "builtin-net-guard.log");
+        for (const [index, b] of builtins.entries()) {
+          for (const [entryLabel, entry] of [
+            ["bin", binEntry],
+            ["dist", distEntry],
+          ] as const) {
+            const env = makeEnv(join(root!, `builtin-offline-config-${index}-${entryLabel}`), {
+              HOME: home,
+              USERPROFILE: home,
+              GIGET_GITHUB_URL: serverUrl,
+              SANJING_NET_GUARD_LOG: netLog,
+            });
+            delete env.XDG_CACHE_HOME;
+            const result = runCliGuarded(
+              ["init", `offline-${entryLabel}-${index}`, "-t", b.name, "--offline", "--no-git", "--force"],
+              work,
+              env,
+              guardPath,
+              entry,
+            );
+            expectStatus(result, 0);
+            expect(
+              readFileSync(join(work, `offline-${entryLabel}-${index}`, "README.md"), "utf8"),
+            ).toContain(b.marker);
+          }
+        }
+        expect(existsSync(netLog)).toBe(false);
+        expect(treeDigest(expectedCacheRoot)).toBe(cacheDigestBefore);
+        expect(stagingLeftovers(work)).toEqual([]);
+      } finally {
+        if (server.listening) {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      }
+    },
+    60000,
+  );
 
   it.skipIf(process.platform === "win32")(
     "cleans up staging and exits 130 when SIGINT interrupts template copy",

@@ -1,10 +1,16 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { gigetCacheRoot, templateFiles, writeCachedGithubTemplate } from "./helpers/giget-cache.js";
+import {
+  buildTemplateTarball,
+  gigetCacheRoot,
+  templateFiles,
+  writeCachedGithubTemplate,
+} from "./helpers/giget-cache.js";
 
 vi.mock("../src/prompt.js", () => ({
   overwritePrompt: vi.fn(),
@@ -86,6 +92,76 @@ describe("createProject --offline template cache", () => {
     expect(readFileSync(join(target, "src", "main.ts"), "utf8")).toBe('export const marker = "v1-marker";\n');
     const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { name: string };
     expect(pkg.name).toBe("offline-v1");
+    expect(leftovers(root!)).toEqual([]);
+  });
+
+  it("restores root and subdirectory requests from one full repository offline cache entry", async () => {
+    const cacheRoot = gigetCacheRoot(process.env.XDG_CACHE_HOME!);
+    const repoDir = join(cacheRoot, "github", "acme-mono");
+    mkdirSync(repoDir, { recursive: true });
+    const tarPath = join(repoDir, "v1.tar.gz");
+    const pkg = `${JSON.stringify({ name: "template-placeholder", version: "0.1.0" }, null, 2)}\n`;
+    const files = {
+      "package.json": pkg,
+      "README.md": "# {{projectName}}\n\nMarker: root-marker\n",
+      "packages/web/package.json": pkg,
+      "packages/web/README.md": "# {{projectName}}\n\nMarker: web-marker\n",
+      "packages/web/src/main.ts": 'export const marker = "web-marker";\n',
+      "packages/api/package.json": pkg,
+      "packages/api/README.md": "# {{projectName}}\n\nMarker: api-marker\n",
+    };
+    const tarball = buildTemplateTarball(files);
+    writeFileSync(tarPath, tarball);
+    const hash = createHash("sha256").update(tarball).digest("hex");
+    writeFileSync(
+      `${tarPath}.meta.json`,
+      JSON.stringify(
+        {
+          version: 1,
+          provider: "github",
+          baseUrl: "https://api.github.com",
+          repo: "acme/mono",
+          ref: "v1",
+          subdir: "/",
+          source: "github:acme/mono#v1",
+          sha256: hash,
+          size: tarball.length,
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    writeFileSync(`${tarPath}.json`, JSON.stringify({ etag: "shared-full-archive" }), "utf8");
+    repoDirs.push(repoDir);
+
+    await createProject("root-mono", {
+      force: true,
+      template: "github:acme/mono#v1",
+      offline: true,
+      skipGitInit: true,
+    });
+    await createProject("web-mono", {
+      force: true,
+      template: "github:acme/mono/packages/web#v1",
+      offline: true,
+      skipGitInit: true,
+    });
+    await createProject("api-mono", {
+      force: true,
+      template: "github:acme/mono/packages/api#v1",
+      offline: true,
+      skipGitInit: true,
+    });
+
+    expect(readFileSync(join(root!, "root-mono", "README.md"), "utf8")).toBe(
+      "# root-mono\n\nMarker: root-marker\n",
+    );
+    expect(readFileSync(join(root!, "web-mono", "README.md"), "utf8")).toBe("# web-mono\n\nMarker: web-marker\n");
+    expect(readFileSync(join(root!, "web-mono", "src", "main.ts"), "utf8")).toBe('export const marker = "web-marker";\n');
+    expect(readFileSync(join(root!, "api-mono", "README.md"), "utf8")).toBe("# api-mono\n\nMarker: api-marker\n");
+    expect(existsSync(tarPath)).toBe(true);
+    expect(readFileSync(`${tarPath}.json`, "utf8")).toBe(JSON.stringify({ etag: "shared-full-archive" }));
     expect(leftovers(root!)).toEqual([]);
   });
 
