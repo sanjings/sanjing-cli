@@ -150,17 +150,9 @@ function candidateRepos(templateName: string): string[] {
   return out;
 }
 
+/** CLI 专属来源元数据文件；giget 自己的 etag 文件（<tar>.json）保持原样，不纳入来源校验。 */
 function sidecarCandidates(tarPath: string): string[] {
-  const list = [
-    `${tarPath}.meta.json`,
-    `${tarPath}.json`,
-    `${tarPath}.info.json`,
-    `${tarPath}.provenance.json`,
-    `${tarPath.replace(/\.tar\.gz$/, ".meta.json")}`,
-    `${tarPath.replace(/\.tar\.gz$/, ".json")}`,
-    `${tarPath.replace(/\.tar\.gz$/, ".info.json")}`,
-  ];
-  return [...new Set(list)];
+  return [`${tarPath}.meta.json`];
 }
 
 interface SidecarData {
@@ -190,7 +182,7 @@ function readSidecar(path: string): SidecarData | null {
 }
 
 function normalizeUrl(value: string | undefined): string {
-  return (value || "").trim().replace(/\/+$/, "").toLowerCase();
+  return (value || "").trim().replace(/\/+$/, "");
 }
 
 function sidecarHost(sidecar: SidecarData): string {
@@ -202,23 +194,6 @@ function findSidecar(tarPath: string): SidecarData | null {
     if (!existsSync(candidate)) continue;
     const parsed = readSidecar(candidate);
     if (parsed) return parsed;
-  }
-  const dir = dirname(tarPath);
-  if (!existsSync(dir)) return null;
-  const fileHash = sha256File(tarPath);
-  let entries: string[] = [];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return null;
-  }
-  for (const entry of entries) {
-    if (!entry.endsWith(".json")) continue;
-    const fullPath = join(dir, entry);
-    if (sidecarCandidates(tarPath).includes(fullPath)) continue;
-    const parsed = readSidecar(fullPath);
-    if (!parsed) continue;
-    if (parsed.sha256 === fileHash) return parsed;
   }
   return null;
 }
@@ -353,8 +328,17 @@ export function writeVerifiedCacheMetadata(
   const serialized = JSON.stringify(payload, null, 2);
   for (const target of sidecarCandidates(tarPath)) {
     const temp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-    writeFileSync(temp, serialized, "utf8");
-    renameSync(temp, target);
+    try {
+      writeFileSync(temp, serialized, "utf8");
+      renameSync(temp, target);
+    } catch (error) {
+      try {
+        rmSync(temp, { force: true });
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
   }
 }
 
@@ -376,22 +360,27 @@ export function promoteVerifiedCache(
   const tempPath = join(dir, `.tmp-${basename(targetPath)}-${Math.random().toString(16).slice(2)}`);
   copyFileSync(isolatedTarPath, tempPath);
   let backupPath: string | undefined;
+  let committed = false;
   try {
     if (existsSync(targetPath)) {
       backupPath = `${targetPath}.bak-${Math.random().toString(16).slice(2)}`;
       renameSync(targetPath, backupPath);
     }
     renameSync(tempPath, targetPath);
-    // remove old sidecars then write fresh
-    for (const candidate of sidecarCandidates(targetPath)) {
-      if (existsSync(candidate)) rmSync(candidate, { force: true });
-    }
+    committed = true;
     writeVerifiedCacheMetadata(targetPath, identity, hash, size);
     if (backupPath && existsSync(backupPath)) rmSync(backupPath, { recursive: true, force: true });
   } catch (error) {
     if (existsSync(tempPath)) rmSync(tempPath, { force: true });
+    if (committed && existsSync(targetPath)) {
+      rmSync(targetPath, { force: true });
+    }
     if (backupPath && existsSync(backupPath) && !existsSync(targetPath)) {
-      renameSync(backupPath, targetPath);
+      try {
+        renameSync(backupPath, targetPath);
+      } catch {
+        /* keep backup */
+      }
     }
     throw error;
   }

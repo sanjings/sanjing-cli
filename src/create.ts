@@ -363,65 +363,153 @@ async function stageTemplate(
     const auth = resolveTemplateAuth(res.source);
     const { downloadTemplate } = await import("giget");
     const fsMod = await import("node:fs");
-    const osMod = await import("node:os");
     const pathMod = await import("node:path");
     const cryptoMod = await import("node:crypto");
-    const mkdtempSync = fsMod.mkdtempSync;
+    const offlineCacheMod = await import("./utils/offline-cache.js");
     const rmSync = fsMod.rmSync;
-    const createHash = cryptoMod.createHash;
     const readFileSync = fsMod.readFileSync;
     const statSync = fsMod.statSync;
-    const originalXdg = process.env.XDG_CACHE_HOME;
-    let isolatedRoot: string | undefined;
-    if (!offline) {
-      isolatedRoot = mkdtempSync(pathMod.join(osMod.tmpdir(), "s-cli-giget-"));
-      process.env.XDG_CACHE_HOME = isolatedRoot;
-    }
+    const createHash = cryptoMod.createHash;
+    const resolvePath = (...parts: string[]) => pathMod.resolve(...parts);
+    const gigetCacheDirectory = () => offlineCacheMod.gigetCacheDirectory();
+    const HOSTED_PROVIDERS = new Set(["github", "gh", "gitlab", "bitbucket", "sourcehut"]);
+    const protoMatch = res.source.match(/^([\w-.]+):/);
+    const providerName = protoMatch ? protoMatch[1] : "github";
+    const isHosted = HOSTED_PROVIDERS.has(providerName);
+    const isolationKey = !offline && isHosted ? cryptoMod.randomBytes(8).toString("hex") : "";
+    let isolatedTemplateName = "";
+    let isolatedVersion = "";
+    type HostedTemplateInfo = {
+      name: string;
+      version?: string;
+      subdir?: string;
+      tar: string;
+      url?: string;
+      defaultDir?: string;
+      headers?: Record<string, string | undefined>;
+    };
+    const makeHostedProvider = (base: (this: void, input: string, options: { auth?: string }) => HostedTemplateInfo) => {
+      return (input: string, options: { auth?: string }) => {
+        const info = base(input, options);
+        const sanitized = String(info.name || "template").replace(/[^\da-z-]/gi, "-");
+        isolatedTemplateName = sanitized;
+        isolatedVersion = `${info.version || info.name || "template"}-${isolationKey}`;
+        return { ...info, version: isolatedVersion };
+      };
+    };
+    const githubBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      const githubAPIURL = process.env.GIGET_GITHUB_URL || "https://api.github.com";
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: {
+          Authorization: options.auth ? `Bearer ${options.auth}` : void 0,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        url: `${githubAPIURL.replace("api.github.com", "github.com")}/${parsed.repo}/tree/${parsed.ref}${parsed.subdir}`,
+        tar: `${githubAPIURL}/repos/${parsed.repo}/tarball/${parsed.ref}`,
+      };
+    };
+    const gitlabBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      const gitlab2 = process.env.GIGET_GITLAB_URL || "https://gitlab.com";
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: {
+          authorization: options.auth ? `Bearer ${options.auth}` : void 0,
+          "sec-fetch-mode": "same-origin",
+        },
+        url: `${gitlab2}/${parsed.repo}/tree/${parsed.ref}${parsed.subdir}`,
+        tar: `${gitlab2}/${parsed.repo}/-/archive/${parsed.ref}.tar.gz`,
+      };
+    };
+    const bitbucketBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: { authorization: options.auth ? `Bearer ${options.auth}` : void 0 },
+        url: `https://bitbucket.com/${parsed.repo}/src/${parsed.ref}${parsed.subdir}`,
+        tar: `https://bitbucket.org/${parsed.repo}/get/${parsed.ref}.tar.gz`,
+      };
+    };
+    const sourcehutBase = (input: string, options: { auth?: string }) => {
+      const parsed = parseGitUri(input);
+      return {
+        name: parsed.repo.replace("/", "-"),
+        version: parsed.ref,
+        subdir: parsed.subdir,
+        headers: { authorization: options.auth ? `Bearer ${options.auth}` : void 0 },
+        url: `https://git.sr.ht/~${parsed.repo}/tree/${parsed.ref}/item${parsed.subdir}`,
+        tar: `https://git.sr.ht/~${parsed.repo}/archive/${parsed.ref}.tar.gz`,
+      };
+    };
+    const parseGitUri = (input: string) => {
+      const match = input.match(/^([\w.-]+\/[\w.-]+)([^#]+)?(#[\w./@-]+)?$/);
+      const repo = match ? match[1] : input;
+      const subdir = match && match[2] ? match[2] : "/";
+      const ref = match && match[3] ? match[3].slice(1) : "main";
+      return { repo, subdir, ref };
+    };
+    const baseMap: Record<string, (input: string, options: { auth?: string }) => HostedTemplateInfo> = {
+      github: githubBase,
+      gh: githubBase,
+      gitlab: gitlabBase,
+      bitbucket: bitbucketBase,
+      sourcehut: sourcehutBase,
+    };
+    const providers = !offline && isHosted
+      ? Object.fromEntries(
+          Object.keys(baseMap).map((key) => [key, makeHostedProvider(baseMap[key])]),
+        )
+      : undefined;
     try {
       const dl: DownloadTemplateOptions = {
         dir: staging,
         force: true,
-        ...(offline
-          ? {
-              offline: true,
-              registry: false,
-              providers: { http: offlineHttpProvider, https: offlineHttpProvider },
-            }
-          : {
-              providers: { http: offlineHttpProvider, https: offlineHttpProvider },
-            }),
+        ...(offline ? { offline: true, registry: false } : {}),
+        ...(providers ? { providers } : {}),
         ...(auth.token ? { auth: auth.token } : {}),
       };
       await loadingFn(
         () => downloadTemplate(res.source, dl),
         offline ? "Restoring cached template. Please wait..." : "Downloading template. Please wait...",
       );
-      if (!offline && isolatedRoot) {
-        const offlineCacheMod = await import("./utils/offline-cache.js");
-        const gigetCacheDirectory = offlineCacheMod.gigetCacheDirectory;
-        const isolatedCacheDir = gigetCacheDirectory();
+      if (!offline && isHosted) {
         const identity = resolveSourceIdentity(res.source);
         if (!("cachePath" in identity)) {
           throw new Error(redactSecrets(describeError(new Error("cannot resolve template source identity")), [auth.token], process.env));
         }
-        const pathMod2 = await import("node:path");
-        const isolatedTarPath = pathMod2.resolve(isolatedCacheDir, ...identity.relativePath.split("/"));
+        const isolatedTarPath = resolvePath(
+          gigetCacheDirectory(),
+          providerName,
+          isolatedTemplateName,
+          `${isolatedVersion}.tar.gz`,
+        );
         verifyTarballIntegrity(isolatedTarPath);
         const buffer = readFileSync(isolatedTarPath);
         const hash = createHash("sha256").update(buffer).digest("hex");
         const size = statSync(isolatedTarPath).size;
-        // restore env to original before promotion
-        process.env.XDG_CACHE_HOME = originalXdg;
-        const persistentCacheMod = await import("./utils/offline-cache.js");
-        const persistentCacheDir = persistentCacheMod.gigetCacheDirectory();
-        const persistentIdentity = { ...identity, cachePath: pathMod2.resolve(persistentCacheDir, ...identity.relativePath.split("/")) };
+        const persistentIdentity = { ...identity, cachePath: resolvePath(gigetCacheDirectory(), ...identity.relativePath.split("/")) };
         promoteVerifiedCache(isolatedTarPath, persistentIdentity, hash, size);
+        try {
+          rmSync(isolatedTarPath, { force: true });
+          rmSync(`${isolatedTarPath}.json`, { force: true });
+        } catch {
+          /* ignore */
+        }
       }
     } catch (e) {
-      process.env.XDG_CACHE_HOME = originalXdg;
-      if (isolatedRoot) {
+      if (!offline && isHosted && isolatedTemplateName) {
         try {
-          rmSync(isolatedRoot, { recursive: true, force: true });
+          rmSync(resolvePath(gigetCacheDirectory(), providerName, isolatedTemplateName, `${isolatedVersion}.tar.gz`), { force: true });
+          rmSync(resolvePath(gigetCacheDirectory(), providerName, isolatedTemplateName, `${isolatedVersion}.tar.gz.json`), { force: true });
         } catch {
           /* ignore */
         }
@@ -435,15 +523,6 @@ async function stageTemplate(
         );
       }
       throw new Error(redactSecrets(describeError(e), [auth.token], process.env));
-    } finally {
-      process.env.XDG_CACHE_HOME = originalXdg;
-    }
-    if (isolatedRoot) {
-      try {
-        rmSync(isolatedRoot, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
     }
   }
   rewritePackageJsonName(staging, name);
