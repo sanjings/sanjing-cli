@@ -5,14 +5,38 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）；**1.2.0**（2026-12-17）与 **1.3.0**（2026-12-25）尚未发布到 npm。
-这两次发布都没有对应的 git tag，文末链接指向当时的提交。日期取 npm 发布日。
+npm 上目前的版本是 **1.0.1**（2026-01-06）和 **1.1.0**（2026-05-05）；**1.2.0**（2026-12-17）、**1.3.0**（2026-12-25）与 **1.3.1**（2027-01-02）尚未发布到 npm。
+这些版本均已打 git tag 并在 GitHub 发布 Release，仅尚未推送到 npm；文末链接指向对应 tag/提交。
 
 ## [Unreleased]
 
+## [1.3.1] - 2027-01-02
+
+1.3.1 已在 GitHub 发布 tag 与 Release，但尚未发布到 npm（npm 上仍是 **1.1.0**）。
+
+### Added
+
+- `init --offline`：基于本地已校验的 giget 缓存离线初始化，不联网；托管源前缀（如 `github:` 与 `gh:`）需与在线缓存时一致；不能与 `--git` 或 `--install` 组合（[#22](https://github.com/sanjings/sanjing-cli/pull/22)）。
+- `init` 非交互保护：非交互环境下目标目录已存在且未传 `-f/--force` 时直接失败退出（[#22](https://github.com/sanjings/sanjing-cli/pull/22)）。
+- 离线缓存校验与失败恢复：校验 giget 缓存条目的来源身份与完整性，缓存缺失/歧义/不可映射时给出明确错误并保留原目录；中断时串行化清理并保留备份（[#22](https://github.com/sanjings/sanjing-cli/pull/22)）。
+
+### Changed
+
+- CLI 迁移到 Node 22 原生参数解析与 I/O 原语，核心体积减半；CI 运行在 Node 24，要求 Node.js >= 22（[#19](https://github.com/sanjings/sanjing-cli/pull/19)、[#20](https://github.com/sanjings/sanjing-cli/pull/20)）。
+- 内置模板仅保留公开开源的 `vue3-element-admin`；移除已失效的 `vue2-element` 与 `uni-ts`（[#23](https://github.com/sanjings/sanjing-cli/pull/23)）。
+
+### Fixed
+
+- 离线缓存脱敏与保留备份报告准确性：统一离线缓存的脱敏输出，并准确报告保留的备份目录（[#22](https://github.com/sanjings/sanjing-cli/pull/22)）。
+- `doctor` 版本检查要求 Node.js >= 22（[#19](https://github.com/sanjings/sanjing-cli/pull/19)）。
+
+### Removed
+
+- 移除内置模板 `vue2-element` 与 `uni-ts`（上游已不可用）（[#23](https://github.com/sanjings/sanjing-cli/pull/23)）。
+
 ## [1.3.0] - 2026-12-25
 
-1.3.0 尚未发布到 npm（npm 上仍是 **1.1.0**），也未打 git tag；文末比较链接指向 PR #18 的合并提交 [`863e6af`](https://github.com/sanjings/sanjing-cli/commit/863e6af55c29fd8f36becfa87bcf45a3e77e775d)。
+1.3.0 已在 GitHub 发布 tag 与 Release，但尚未发布到 npm（npm 上仍是 **1.1.0**）。
 
 ### Added
 
@@ -95,8 +119,9 @@ npm 记录的 `gitHead` 是 [`188643b`](https://github.com/sanjings/sanjing-cli/
 - 声明运行要求为 Node.js 18 及以上。
 - 项目名若包含 `<>:"/\|?*` 或控制字符，则拒绝创建。
 
-[Unreleased]: https://github.com/sanjings/sanjing-cli/compare/863e6af55c29fd8f36becfa87bcf45a3e77e775d...HEAD
-[1.3.0]: https://github.com/sanjings/sanjing-cli/compare/v1.2.0...863e6af55c29fd8f36becfa87bcf45a3e77e775d
+[Unreleased]: https://github.com/sanjings/sanjing-cli/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/sanjings/sanjing-cli/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/sanjings/sanjing-cli/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/sanjings/sanjing-cli/compare/24e2d5eb33410656229d7e1490021f8c678094f9...v1.2.0
 [1.1.0]: https://github.com/sanjings/sanjing-cli/compare/188643b099b54b66f525f65d4a7f8bf92dd01d71...24e2d5eb33410656229d7e1490021f8c678094f9
 [1.0.1]: https://github.com/sanjings/sanjing-cli/commit/188643b099b54b66f525f65d4a7f8bf92dd01d71
