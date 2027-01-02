@@ -70,6 +70,9 @@ describe("isolated cache SIGINT cleanup", () => {
   let originalXdg: string | undefined;
   let originalGigetGithub: string | undefined;
   let originalConfigDir: string | undefined;
+  let originalTemp: string | undefined;
+  let originalTmp: string | undefined;
+  let originalRegistry: string | undefined;
   let servers: Server[] = [];
 
   beforeEach(() => {
@@ -78,15 +81,22 @@ describe("isolated cache SIGINT cleanup", () => {
     originalXdg = process.env.XDG_CACHE_HOME;
     originalGigetGithub = process.env.GIGET_GITHUB_URL;
     originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
+    originalTemp = process.env.TEMP;
+    originalTmp = process.env.TMP;
+    originalRegistry = process.env.SANJING_CLI_REGISTRY;
 
     root = mkdtempSync(join(tmpdir(), "s-cli-sigint-"));
     work = join(root, "work");
     mkdirSync(work);
     mkdirSync(join(root, "home"));
+    const tmpDir = join(root, "tmp");
+    mkdirSync(tmpDir);
     process.chdir(work);
     process.env.HOME = join(root, "home");
     process.env.XDG_CACHE_HOME = join(root, "cache-home");
     process.env.SANJING_CLI_CONFIG_DIR = join(root, "config");
+    process.env.TEMP = tmpDir;
+    process.env.TMP = tmpDir;
     delete process.env.SANJING_CLI_REGISTRY;
     servers = [];
   });
@@ -103,6 +113,9 @@ describe("isolated cache SIGINT cleanup", () => {
     restoreEnv("XDG_CACHE_HOME", originalXdg);
     restoreEnv("GIGET_GITHUB_URL", originalGigetGithub);
     restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
+    restoreEnv("TEMP", originalTemp);
+    restoreEnv("TMP", originalTmp);
+    restoreEnv("SANJING_CLI_REGISTRY", originalRegistry);
     vi.restoreAllMocks();
     if (root) {
       rmSync(root, { recursive: true, force: true });
@@ -169,12 +182,21 @@ describe("isolated cache SIGINT cleanup", () => {
     }, { timeout: 5000 });
 
     process.emit("SIGINT");
-    gate.resolve();
-
-    await expect(run).rejects.toThrow();
     await vi.waitFor(() => {
       expect(exitCodes).toEqual([130]);
     }, { timeout: 5000 });
+
+    if (process.platform !== "win32") {
+      const providerRoot = join(cacheRoot, "github");
+      expect(readdirSync(providerRoot).some((name) => name.startsWith("scli-tmp-"))).toBe(false);
+    }
+
+    try {
+      gate.resolve();
+      await expect(run).rejects.toThrow();
+    } finally {
+      // ensure gate released
+    }
 
     await new Promise((resolve) => setTimeout(resolve, 60));
     const providerRoot = join(cacheRoot, "github");

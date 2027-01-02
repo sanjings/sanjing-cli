@@ -1,8 +1,9 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument */
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,27 +16,15 @@ import {
   writeCachedGithubTemplate,
 } from "./helpers/giget-cache.js";
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  const actualOpen = actual.open;
-  const patchedOpen = (path: any, ...rest: any[]) => {
-    if (typeof path === "string" && /scli-tmp-[^/\\]+[/\\]dl\.tar\.gz$/.test(path)) {
-      const flags = rest[0];
-      const mode = rest.length >= 3 ? rest[1] : undefined;
-      const argsForCallback = rest.length >= 3 ? rest.slice(2) : rest.slice(1);
-      setTimeout(() => {
-        if (typeof mode === "number") {
-          actualOpen(path, flags, mode, ...argsForCallback);
-        } else {
-          actualOpen(path, flags, ...argsForCallback);
-        }
-      }, 30);
-      return undefined;
-    }
-    return actualOpen(path, ...rest);
-  };
-  return { ...actual, open: patchedOpen };
-});
+const requireFn = createRequire(import.meta.url);
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 vi.mock("../src/prompt.js", () => ({
   overwritePrompt: vi.fn(),
@@ -84,11 +73,17 @@ describe("isolated cache late fs.open race", () => {
   let originalXdg: string | undefined;
   let originalGigetGithub: string | undefined;
   let originalConfigDir: string | undefined;
+  let originalTemp: string | undefined;
+  let originalTmp: string | undefined;
+  let originalGithubToken: string | undefined;
   let servers: Server[] = [];
   const uncaught: Error[] = [];
   const unhandled: unknown[] = [];
   const onUncaught = (e: Error) => uncaught.push(e);
   const onUnhandled = (e: unknown) => unhandled.push(e);
+
+  let fsCjs: any;
+  let originalOpen: any;
 
   beforeEach(() => {
     process.on("uncaughtException", onUncaught);
@@ -98,25 +93,37 @@ describe("isolated cache late fs.open race", () => {
     originalXdg = process.env.XDG_CACHE_HOME;
     originalGigetGithub = process.env.GIGET_GITHUB_URL;
     originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
+    originalTemp = process.env.TEMP;
+    originalTmp = process.env.TMP;
+    originalGithubToken = process.env.GITHUB_TOKEN;
 
     root = mkdtempSync(join(tmpdir(), "s-cli-race-"));
     work = join(root, "work");
     mkdirSync(work);
     mkdirSync(join(root, "home"));
+    const tmpDir = join(root, "tmp");
+    mkdirSync(tmpDir);
     process.chdir(work);
     process.env.HOME = join(root, "home");
     process.env.XDG_CACHE_HOME = join(root, "cache-home");
     process.env.SANJING_CLI_CONFIG_DIR = join(root, "config");
+    process.env.TEMP = tmpDir;
+    process.env.TMP = tmpDir;
+    delete process.env.SANJING_CLI_REGISTRY;
     delete process.env.GIGET_GITHUB_URL;
     delete process.env.GITHUB_TOKEN;
     servers = [];
     uncaught.length = 0;
     unhandled.length = 0;
+
+    fsCjs = requireFn("node:fs");
+    originalOpen = fsCjs.open;
   });
 
   afterEach(async () => {
     process.off("uncaughtException", onUncaught);
     process.off("unhandledRejection", onUnhandled);
+    if (fsCjs && originalOpen) fsCjs.open = originalOpen;
     for (const server of servers) {
       if (!server.listening) continue;
       server.closeAllConnections();
@@ -128,6 +135,9 @@ describe("isolated cache late fs.open race", () => {
     restoreEnv("XDG_CACHE_HOME", originalXdg);
     restoreEnv("GIGET_GITHUB_URL", originalGigetGithub);
     restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
+    restoreEnv("TEMP", originalTemp);
+    restoreEnv("TMP", originalTmp);
+    restoreEnv("GITHUB_TOKEN", originalGithubToken);
     vi.restoreAllMocks();
     if (root) {
       rmSync(root, { recursive: true, force: true });
@@ -179,22 +189,51 @@ describe("isolated cache late fs.open race", () => {
     });
     process.env.GIGET_GITHUB_URL = server.url;
 
-    await expect(
-      createProject("demo", { force: true, template: "github:acme/tpl#v1", skipGitInit: true }),
-    ).rejects.toThrow();
+    const gate = deferred();
+    let interceptedCount = 0;
+    const openErrorCodes: string[] = [];
+    fsCjs.open = (path: any, ...rest: any[]) => {
+      if (typeof path === "string" && /scli-tmp-[^/\\]+[/\\]dl\.tar\.gz$/.test(path)) {
+        interceptedCount += 1;
+        const cb = rest[rest.length - 1];
+        const wrappedRest = rest.slice(0, -1).concat((err: any, fd: any) => {
+          if (err) openErrorCodes.push(err.code);
+          if (typeof cb === "function") cb(err, fd);
+        });
+        gate.promise.then(() => {
+          originalOpen(path, ...wrappedRest);
+        });
+        return undefined;
+      }
+      return originalOpen(path, ...rest);
+    };
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    try {
+      const run = createProject("demo", { force: true, template: "github:acme/tpl#v1", skipGitInit: true });
+      await expect(run).rejects.toThrow();
 
-    expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("old-target-content");
-    expect(treeDigest(target)).toBe(beforeTargetDigest);
-    expect(readdirSync(work).sort()).toEqual(beforeWorkEntries);
-    expect(readdirSync(cached.dir).sort()).toEqual(beforeCacheEntries);
-    expect(treeDigest(cached.dir)).toBe(beforeCacheDigest);
-    const providerRoot = join(cacheRoot, "github");
-    if (existsSync(providerRoot)) {
-      expect(readdirSync(providerRoot).some((name) => name.startsWith("scli-tmp-"))).toBe(false);
+      gate.resolve();
+      await vi.waitFor(() => {
+        expect(openErrorCodes).toEqual(["ENOENT"]);
+      }, { timeout: 5000 });
+
+      expect(interceptedCount).toBe(1);
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("old-target-content");
+      expect(treeDigest(target)).toBe(beforeTargetDigest);
+      expect(readdirSync(work).sort()).toEqual(beforeWorkEntries);
+      expect(readdirSync(cached.dir).sort()).toEqual(beforeCacheEntries);
+      expect(treeDigest(cached.dir)).toBe(beforeCacheDigest);
+      const providerRoot = join(cacheRoot, "github");
+      if (existsSync(providerRoot)) {
+        expect(readdirSync(providerRoot).some((name) => name.startsWith("scli-tmp-"))).toBe(false);
+      }
+      expect(uncaught).toEqual([]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      fsCjs.open = originalOpen;
     }
-    expect(uncaught).toEqual([]);
-    expect(unhandled).toEqual([]);
   });
 });

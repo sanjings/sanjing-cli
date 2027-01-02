@@ -37,6 +37,9 @@ describe("multi-segment ref online cache", () => {
   let originalXdg: string | undefined;
   let originalGigetGithub: string | undefined;
   let originalConfigDir: string | undefined;
+  let originalTemp: string | undefined;
+  let originalTmp: string | undefined;
+  let originalRegistry: string | undefined;
   let servers: Server[] = [];
 
   beforeEach(() => {
@@ -45,15 +48,22 @@ describe("multi-segment ref online cache", () => {
     originalXdg = process.env.XDG_CACHE_HOME;
     originalGigetGithub = process.env.GIGET_GITHUB_URL;
     originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
+    originalTemp = process.env.TEMP;
+    originalTmp = process.env.TMP;
+    originalRegistry = process.env.SANJING_CLI_REGISTRY;
 
     root = mkdtempSync(join(tmpdir(), "s-cli-multiseg-"));
     work = join(root, "work");
     mkdirSync(work);
     mkdirSync(join(root, "home"));
+    const tmpDir = join(root, "tmp");
+    mkdirSync(tmpDir);
     process.chdir(work);
     process.env.HOME = join(root, "home");
     process.env.XDG_CACHE_HOME = join(root, "cache-home");
     process.env.SANJING_CLI_CONFIG_DIR = join(root, "config");
+    process.env.TEMP = tmpDir;
+    process.env.TMP = tmpDir;
     delete process.env.SANJING_CLI_REGISTRY;
     delete process.env.GIGET_GITHUB_URL;
     servers = [];
@@ -71,6 +81,9 @@ describe("multi-segment ref online cache", () => {
     restoreEnv("XDG_CACHE_HOME", originalXdg);
     restoreEnv("GIGET_GITHUB_URL", originalGigetGithub);
     restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
+    restoreEnv("TEMP", originalTemp);
+    restoreEnv("TMP", originalTmp);
+    restoreEnv("SANJING_CLI_REGISTRY", originalRegistry);
     vi.restoreAllMocks();
     if (root) {
       rmSync(root, { recursive: true, force: true });
@@ -116,6 +129,7 @@ describe("multi-segment ref online cache", () => {
 
     const cacheFile = join(cacheRoot, "github", "acme-tpl", "release", "v1.tar.gz");
     expect(existsSync(cacheFile)).toBe(true);
+    expect(existsSync(`${cacheFile}.meta.json`)).toBe(true);
     expect(readFileSync(join(work, "multi-app", "README.md"), "utf8")).toContain("multi-marker");
 
     const providerRoot = join(cacheRoot, "github");
@@ -154,8 +168,7 @@ describe("multi-segment ref online cache", () => {
     const providerRoot = join(cacheRoot, "github");
     expect(readdirSync(providerRoot).some((name) => name.startsWith("scli-tmp-"))).toBe(false);
     const releaseDir = join(cacheRoot, "github", "acme-tpl", "release");
-    if (existsSync(releaseDir)) {
-      expect(readdirSync(releaseDir).length).toBeGreaterThan(0);
-    }
+    expect(existsSync(releaseDir)).toBe(false);
+    expect(existsSync(join(cacheRoot, "github", "acme-tpl"))).toBe(false);
   });
 });
