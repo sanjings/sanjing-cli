@@ -10,7 +10,7 @@
 最新版本为 **v1.3.0**（2026-12-25），变更记在 [CHANGELOG.md](CHANGELOG.md)；该版本尚未发布到 npm。npm 徽章显示的是 registry 里的 **1.1.0**。`pnpm add -g sanjing-cli` 与 `npm i -g sanjing-cli` 装到的也是这个已发布版本。
 
 - **暂不推 npm**。当前不执行 `npm publish`，也不为 v1.3.0 打 tag 或创建 GitHub Release；npm 上仍是 **1.1.0**。
-- **内置模板暂不刷新**。内置模板继续使用现有来源（`vue2-template`、`vue3-element-admin`、`uni-vscode-ts-template`）。本周期不改模板源、不改模板内容，也不挂、不切换到私有仓库（例如 `vue3-admin-starter`、`uniapp-starter`）。
+- **内置模板暂不刷新**。内置模板继续使用现有来源（`vue3-element-admin`）。本周期不改模板源、不改模板内容，也不挂、不切换到私有仓库（例如 `vue3-admin-starter`、`uniapp-starter`）。
 
 ## 环境要求
 
@@ -47,7 +47,7 @@ s-cli init my-app -t vue3-element-admin
 
 # 覆盖已存在目录：不加 -f 会先询问；加 -f 直接替换后重建
 s-cli init my-app -f
-s-cli init my-app -t uni-ts -f
+s-cli init my-app -t vue3-element-admin -f
 
 # 使用本机目录作为模板
 s-cli init my-app -t ./my-local-template

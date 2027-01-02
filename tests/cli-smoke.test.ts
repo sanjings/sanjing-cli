@@ -906,12 +906,10 @@ describe("compiled CLI subprocess smoke", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "downloads three built-in templates from an empty cache through the real CLI and reuses them offline in fresh processes without network",
+    "downloads the built-in template from an empty cache through the real CLI and reuses it offline in fresh processes without network",
     async () => {
       const builtins = [
-        { name: "vue2-element", repo: "sanjings/vue2-template", marker: "vue2-first-download" },
         { name: "vue3-element-admin", repo: "sanjings/vue3-element-admin", marker: "vue3-first-download" },
-        { name: "uni-ts", repo: "sanjings/uni-vscode-ts-template", marker: "uni-first-download" },
       ] as const;
       const tarballs = new Map(builtins.map((b) => [b.repo, buildTemplateTarball(templateFiles(b.marker))]));
       const server = createServer((req, res) => {
@@ -977,7 +975,7 @@ describe("compiled CLI subprocess smoke", () => {
           expect(meta.repo).toBe(b.repo);
           expect(meta.ref).toBe("main");
         }
-        expect(readdirSync(work).sort()).toEqual(["online-0", "online-1", "online-2"]);
+        expect(readdirSync(work).sort()).toEqual(["online-0"]);
         const cacheDigestBefore = treeDigest(expectedCacheRoot);
 
         server.closeAllConnections();

@@ -11,7 +11,7 @@ describe("buildCatalog", () => {
   it("exposes built-in templates with their public GitHub sources", () => {
     expect(builtinCatalog()).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ name: "vue2-element", source: "github:sanjings/vue2-template", origin: "builtin" }),
+        expect.objectContaining({ name: "vue3-element-admin", source: "github:sanjings/vue3-element-admin", origin: "builtin" }),
       ]),
     );
   });

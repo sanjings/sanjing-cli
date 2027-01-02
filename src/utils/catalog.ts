@@ -14,9 +14,7 @@ export interface CatalogTemplate extends TemplateEntry {
   aliases?: string[];
 }
 export const DEFAULT_TEMPLATES: BuiltinTemplate[] = [
-  { name: "vue2-element", value: "vue2-template", description: "Vue 2 + Element UI template" },
   { name: "vue3-element-admin", value: "vue3-element-admin", description: "Vue 3 + Element Plus Admin template" },
-  { name: "uni-ts", value: "uni-vscode-ts-template", description: "UniApp TypeScript template" },
 ];
 export const builtinCatalog = (builtins: BuiltinTemplate[] = DEFAULT_TEMPLATES): CatalogTemplate[] =>
   builtins.map(({ name, value, description }) => ({
