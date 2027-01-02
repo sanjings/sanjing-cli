@@ -338,5 +338,9 @@ describe("online template downloads keep offline cache safe", () => {
     expect(readdirSync(cached.dir).sort()).toEqual(beforeCacheEntries);
     expect(treeDigest(cached.dir)).toBe(beforeCacheDigest);
     expect(readdirSync(cached.dir).some((name) => name.includes(".tmp-") || name.includes(".bak-"))).toBe(false);
+    const providerRoot = join(cacheRoot, "github");
+    if (existsSync(providerRoot)) {
+      expect(readdirSync(providerRoot).some((name) => name.startsWith("scli-tmp-"))).toBe(false);
+    }
   });
 });
