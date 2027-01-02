@@ -106,6 +106,8 @@ describe("online template downloads keep offline cache safe", () => {
   let originalGitlabToken: string | undefined;
   let originalConfigDir: string | undefined;
   let originalRegistry: string | undefined;
+  let originalTemp: string | undefined;
+  let originalTmp: string | undefined;
   let servers: Server[] = [];
 
   beforeEach(() => {
@@ -119,15 +121,21 @@ describe("online template downloads keep offline cache safe", () => {
     originalGitlabToken = process.env.GITLAB_TOKEN;
     originalConfigDir = process.env.SANJING_CLI_CONFIG_DIR;
     originalRegistry = process.env.SANJING_CLI_REGISTRY;
+    originalTemp = process.env.TEMP;
+    originalTmp = process.env.TMP;
 
     root = mkdtempSync(join(tmpdir(), "s-cli-online-"));
     work = join(root, "work");
     mkdirSync(work);
     mkdirSync(join(root, "home"));
+    const tmpDir = join(root, "tmp");
+    mkdirSync(tmpDir);
     process.chdir(work);
     process.env.HOME = join(root, "home");
     process.env.XDG_CACHE_HOME = join(root, "cache-home");
     process.env.SANJING_CLI_CONFIG_DIR = join(root, "config");
+    process.env.TEMP = tmpDir;
+    process.env.TMP = tmpDir;
     delete process.env.SANJING_CLI_REGISTRY;
     delete process.env.GIGET_GITHUB_URL;
     delete process.env.GIGET_REGISTRY;
@@ -156,6 +164,8 @@ describe("online template downloads keep offline cache safe", () => {
     restoreEnv("GITLAB_TOKEN", originalGitlabToken);
     restoreEnv("SANJING_CLI_CONFIG_DIR", originalConfigDir);
     restoreEnv("SANJING_CLI_REGISTRY", originalRegistry);
+    restoreEnv("TEMP", originalTemp);
+    restoreEnv("TMP", originalTmp);
     vi.restoreAllMocks();
     if (root) {
       rmSync(root, { recursive: true, force: true });
@@ -338,5 +348,9 @@ describe("online template downloads keep offline cache safe", () => {
     expect(readdirSync(cached.dir).sort()).toEqual(beforeCacheEntries);
     expect(treeDigest(cached.dir)).toBe(beforeCacheDigest);
     expect(readdirSync(cached.dir).some((name) => name.includes(".tmp-") || name.includes(".bak-"))).toBe(false);
+    const providerRoot = join(cacheRoot, "github");
+    if (existsSync(providerRoot)) {
+      expect(readdirSync(providerRoot).some((name) => name.startsWith("scli-tmp-"))).toBe(false);
+    }
   });
 });
