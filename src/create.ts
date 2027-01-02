@@ -1,8 +1,8 @@
 import { execSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, rmdir } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import type { DownloadTemplateOptions, TemplateProvider } from "giget";
 import validateNpmPackageName from "validate-npm-package-name";
@@ -14,6 +14,7 @@ import { validateRef } from "./utils/git-clone.js";
 import { rewritePackageJsonName } from "./utils/pkg-name.js";
 import * as pmUtil from "./utils/pm.js";
 import {
+  gigetCacheDirectory,
   inspectOfflineCache,
   promoteVerifiedCache,
   resolveSourceIdentity,
@@ -41,6 +42,34 @@ export const offlineHttpProvider: TemplateProvider = (input) => {
   };
 };
 export const copyLocalTemplate = (src: string, dest: string): Promise<void> => copyAndRenderDir(src, dest);
+
+export const RETRYABLE_RM_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EMFILE", "ENFILE"]);
+
+export async function removeTempCacheDir(
+  dir: string,
+  rmImpl: (
+    path: string,
+    options?: { recursive?: boolean; force?: boolean; maxRetries?: number; retryDelay?: number },
+  ) => Promise<void> = rm,
+  opts: { attempts?: number; delayMs?: number } = { attempts: 6, delayMs: 25 },
+): Promise<void> {
+  const attempts = opts?.attempts ?? 6;
+  const delayMs = opts?.delayMs ?? 25;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      await rmImpl(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 15 });
+      return;
+    } catch (e) {
+      const code = (e as { code?: string } | null | undefined)?.code;
+      if (code && RETRYABLE_RM_CODES.has(code) && i < attempts - 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delayMs * (i + 1)));
+        continue;
+      }
+      return;
+    }
+  }
+}
+
 export async function createProject(projectName: string | undefined, options: InitOptions): Promise<void> {
   const r = createRedactor([], process.env);
   if (options.offline) {
@@ -213,6 +242,7 @@ export async function createProject(projectName: string | undefined, options: In
   let backupPath: string | undefined;
   let interruptedCode: number | undefined;
   let cleanupPromise: Promise<void> | undefined;
+  let activeTempCacheDir: string | undefined;
   /** 串行化目录改动：信号清理与主流程的 rename/rm 不并发操作同一目录。 */
   let dirQueue: Promise<void> = Promise.resolve();
   const runExclusive = <T>(task: () => Promise<T>): Promise<T> => {
@@ -249,6 +279,11 @@ export async function createProject(projectName: string | undefined, options: In
   const cleanupTemp = (): Promise<void> => {
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = runExclusive(async () => {
+      if (activeTempCacheDir) {
+        const dir = activeTempCacheDir;
+        activeTempCacheDir = undefined;
+        await removeTempCacheDir(dir);
+      }
       await rm(staging, { recursive: true, force: true }).catch(() => {});
       await restoreBackup();
       if (madeParent) await rmdir(parent).catch(() => {});
@@ -270,7 +305,9 @@ export async function createProject(projectName: string | undefined, options: In
     year: String(new Date().getFullYear()),
   };
   try {
-    await stageTemplate(resolved, staging, useGit, vars, name, options.offline === true, r);
+    await stageTemplate(resolved, staging, useGit, vars, name, options.offline === true, r, (dir) => {
+      activeTempCacheDir = dir;
+    });
     assertActive();
     if (!exists) {
       await runExclusive(async () => {
@@ -345,6 +382,7 @@ async function stageTemplate(
   name: string,
   offline: boolean,
   r: (text: string) => string,
+  onTempCacheDir?: (dir: string | undefined) => void,
 ): Promise<void> {
   const { loadingFn } = await import("./utils/loading.js");
   if (res.kind === "local") {
@@ -362,23 +400,11 @@ async function stageTemplate(
   } else {
     const auth = resolveTemplateAuth(res.source);
     const { downloadTemplate } = await import("giget");
-    const fsMod = await import("node:fs");
-    const pathMod = await import("node:path");
-    const cryptoMod = await import("node:crypto");
-    const offlineCacheMod = await import("./utils/offline-cache.js");
-    const rmSync = fsMod.rmSync;
-    const readFileSync = fsMod.readFileSync;
-    const statSync = fsMod.statSync;
-    const createHash = cryptoMod.createHash;
-    const resolvePath = (...parts: string[]) => pathMod.resolve(...parts);
-    const gigetCacheDirectory = () => offlineCacheMod.gigetCacheDirectory();
     const HOSTED_PROVIDERS = new Set(["github", "gh", "gitlab", "bitbucket", "sourcehut"]);
     const protoMatch = res.source.match(/^([\w-.]+):/);
     const providerName = protoMatch ? protoMatch[1] : "github";
     const isHosted = HOSTED_PROVIDERS.has(providerName);
-    const isolationKey = !offline && isHosted ? cryptoMod.randomBytes(8).toString("hex") : "";
-    let isolatedTemplateName = "";
-    let isolatedVersion = "";
+
     type HostedTemplateInfo = {
       name: string;
       version?: string;
@@ -388,13 +414,11 @@ async function stageTemplate(
       defaultDir?: string;
       headers?: Record<string, string | undefined>;
     };
+    let isolatedTemplateName = "";
     const makeHostedProvider = (base: (this: void, input: string, options: { auth?: string }) => HostedTemplateInfo) => {
       return (input: string, options: { auth?: string }) => {
         const info = base(input, options);
-        const sanitized = String(info.name || "template").replace(/[^\da-z-]/gi, "-");
-        isolatedTemplateName = sanitized;
-        isolatedVersion = `${info.version || info.name || "template"}-${isolationKey}`;
-        return { ...info, version: isolatedVersion };
+        return { ...info, name: isolatedTemplateName, version: "dl", defaultDir: info.defaultDir ?? info.name };
       };
     };
     const githubBase = (input: string, options: { auth?: string }) => {
@@ -464,11 +488,23 @@ async function stageTemplate(
       bitbucket: bitbucketBase,
       sourcehut: sourcehutBase,
     };
+
+    // Precompute isolated cache dir before try (only !offline && isHosted)
+    let isolatedCacheDir: string | undefined;
+    let isolatedTarPath: string | undefined;
+    if (!offline && isHosted) {
+      isolatedTemplateName = `scli-tmp-${randomBytes(8).toString("hex")}`;
+      isolatedCacheDir = resolve(gigetCacheDirectory(), providerName, isolatedTemplateName);
+      isolatedTarPath = resolve(isolatedCacheDir, "dl.tar.gz");
+      onTempCacheDir?.(isolatedCacheDir);
+    }
+
     const providers = !offline && isHosted
       ? Object.fromEntries(
           Object.keys(baseMap).map((key) => [key, makeHostedProvider(baseMap[key])]),
         )
       : undefined;
+
     try {
       const dl: DownloadTemplateOptions = {
         dir: staging,
@@ -486,34 +522,15 @@ async function stageTemplate(
         if (!("cachePath" in identity)) {
           throw new Error(redactSecrets(describeError(new Error("cannot resolve template source identity")), [auth.token], process.env));
         }
-        const isolatedTarPath = resolvePath(
-          gigetCacheDirectory(),
-          providerName,
-          isolatedTemplateName,
-          `${isolatedVersion}.tar.gz`,
-        );
-        verifyTarballIntegrity(isolatedTarPath);
-        const buffer = readFileSync(isolatedTarPath);
+        const tarPath = isolatedTarPath!;
+        verifyTarballIntegrity(tarPath);
+        const buffer = readFileSync(tarPath);
         const hash = createHash("sha256").update(buffer).digest("hex");
-        const size = statSync(isolatedTarPath).size;
-        const persistentIdentity = { ...identity, cachePath: resolvePath(gigetCacheDirectory(), ...identity.relativePath.split("/")) };
-        promoteVerifiedCache(isolatedTarPath, persistentIdentity, hash, size);
-        try {
-          rmSync(isolatedTarPath, { force: true });
-          rmSync(`${isolatedTarPath}.json`, { force: true });
-        } catch {
-          /* ignore */
-        }
+        const size = statSync(tarPath).size;
+        const persistentIdentity = { ...identity, cachePath: resolve(gigetCacheDirectory(), ...identity.relativePath.split("/")) };
+        promoteVerifiedCache(tarPath, persistentIdentity, hash, size);
       }
     } catch (e) {
-      if (!offline && isHosted && isolatedTemplateName) {
-        try {
-          rmSync(resolvePath(gigetCacheDirectory(), providerName, isolatedTemplateName, `${isolatedVersion}.tar.gz`), { force: true });
-          rmSync(resolvePath(gigetCacheDirectory(), providerName, isolatedTemplateName, `${isolatedVersion}.tar.gz.json`), { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
       if (offline && e instanceof Error && /Tarball not found/i.test(e.message)) {
         const src = r(res.source);
         throw new Error(
@@ -523,6 +540,11 @@ async function stageTemplate(
         );
       }
       throw new Error(redactSecrets(describeError(e), [auth.token], process.env));
+    } finally {
+      if (isolatedCacheDir) {
+        await removeTempCacheDir(isolatedCacheDir);
+      }
+      onTempCacheDir?.(undefined);
     }
   }
   rewritePackageJsonName(staging, name);
